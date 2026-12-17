@@ -1,0 +1,2062 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:ui';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import '../../core/shaders/fluid_background.dart';
+import '../../core/theme/appearance_sheet.dart';
+import '../../core/theme/yoin_theme.dart';
+import '../../core/theme/yoin_visual_settings.dart';
+import '../../engine/folder_scanner.dart';
+import '../../engine/media_name_cleaner.dart';
+import '../../engine/native_fft_engine.dart';
+import '../../engine/yoin_db.dart';
+import '../../engine/yoin_player.dart';
+import '../../widgets/marquee_text.dart';
+import '../../widgets/track_thumbnail.dart';
+import '../audio/sound_lab_sheet.dart';
+import '../discover/download_folder_sheet.dart';
+import '../library/tag_cover_editor_sheet.dart';
+import '../lyrics/kinetic_lyrics_view.dart';
+import '../lyrics/lyrics_engine.dart';
+import '../lyrics/lyrics_sync_editor.dart';
+import '../video/pro_video_player.dart';
+import 'audio_ring_visualizer.dart';
+import 'canvas_background.dart';
+import 'live_fft_bar_strip.dart';
+import 'speed_pitch_sheet.dart';
+import 'vinyl_disc_widget.dart';
+import 'waveform_seekbar.dart';
+
+class MorphingPlayerOverlay extends ConsumerStatefulWidget {
+  const MorphingPlayerOverlay({
+    super.key,
+    required this.bottomDockClearance,
+  });
+
+  final double bottomDockClearance;
+
+  @override
+  ConsumerState<MorphingPlayerOverlay> createState() =>
+      MorphingPlayerOverlayState();
+}
+
+class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
+    with TickerProviderStateMixin {
+  late final AnimationController _expandCtrl;
+  late final AnimationController _miniVinylCtrl;
+  bool _showLyrics = false;
+  double _miniSwipeDx = 0.0;
+  Offset? _lastStageTapPos;
+  int _seekHudDir = 0;
+  Timer? _seekHudTimer;
+
+  bool get isExpanded => _expandCtrl.value > 0.15;
+
+  @override
+  void initState() {
+    super.initState();
+    _expandCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+    );
+    _miniVinylCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 9),
+    );
+  }
+
+  @override
+  void dispose() {
+    _expandCtrl.dispose();
+    _seekHudTimer?.cancel();
+    _miniVinylCtrl.dispose();
+    super.dispose();
+  }
+
+  void expand() => _expandCtrl.animateTo(1.0, curve: Curves.easeOutCubic);
+  void collapse() => _expandCtrl.animateTo(0.0, curve: Curves.easeOutCubic);
+
+
+  void _triggerDoubleTapSeek(int deltaSec, YoinPlayerNotifier notifier) {
+    final cur = notifier.positionNotifier.value;
+    final dur = notifier.durationNotifier.value;
+    var nextMs = cur.inMilliseconds + deltaSec * 1000;
+    if (dur.inMilliseconds > 0) {
+      nextMs = nextMs.clamp(0, dur.inMilliseconds);
+    } else if (nextMs < 0) {
+      nextMs = 0;
+    }
+    HapticFeedback.lightImpact();
+    notifier.seek(Duration(milliseconds: nextMs));
+    _seekHudTimer?.cancel();
+    setState(() => _seekHudDir = deltaSec < 0 ? -1 : 1);
+    _seekHudTimer = Timer(const Duration(milliseconds: 620), () {
+      if (mounted) setState(() => _seekHudDir = 0);
+    });
+  }
+
+  Future<void> _saveQueueAsPlaylist(
+    BuildContext context,
+    List<YoinTrack> queue,
+  ) async {
+    if (queue.isEmpty) return;
+    final ctrl = TextEditingController(text: 'Queue Mix (${queue.length})');
+    final savedName = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        backgroundColor: const Color(0xFF0E1220),
+        title: const Text('Save Queue as Playlist',
+            style: TextStyle(fontWeight: FontWeight.w800)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Playlist name'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dCtx, ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (savedName != null && savedName.isNotEmpty) {
+      await YoinDb.savePlaylist(savedName, queue);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Saved "$savedName" (${queue.length} tracks) to Library')),
+        );
+      }
+    }
+  }
+  String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  Future<void> _openAddToPlaylist(BuildContext context, YoinTrack track) async {
+    final playlists = await YoinDb.getPlaylists();
+    if (!context.mounted) return;
+    final nameCtrl = TextEditingController();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0C0F1A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          22,
+          20,
+          22,
+          MediaQuery.viewInsetsOf(ctx).bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Save to Playlist',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: nameCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'New playlist name...',
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.08),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () async {
+                    final n = nameCtrl.text.trim();
+                    if (n.isEmpty) return;
+                    await YoinDb.savePlaylist(n, [track]);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('Create'),
+                ),
+              ],
+            ),
+            if (playlists.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              ...playlists.map((pl) => ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.playlist_add_rounded,
+                        color: Colors.cyanAccent),
+                    title: Text(pl.name),
+                    subtitle: Text('${pl.tracks.length} tracks'),
+                    onTap: () async {
+                      await YoinDb.addTrackToPlaylist(pl.id, track);
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+                  )),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openSleepTimerSheet(
+    BuildContext context,
+    Duration? current,
+    YoinPlayerNotifier notifier,
+  ) {
+    const options = [10, 15, 30, 45, 60];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0C0F1A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          22,
+          20,
+          22,
+          MediaQuery.paddingOf(ctx).bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.bedtime_rounded, color: Colors.cyanAccent),
+                const SizedBox(width: 10),
+                const Text('Sleep Timer',
+                    style:
+                        TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                const Spacer(),
+                if (current != null)
+                  TextButton(
+                    onPressed: () {
+                      notifier.setSleepTimer(null);
+                      Navigator.pop(ctx);
+                    },
+                    child: const Text('Turn Off',
+                        style: TextStyle(color: Colors.redAccent)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: options
+                  .map((mins) => FilledButton.tonal(
+                        onPressed: () {
+                          notifier.setSleepTimer(Duration(minutes: mins));
+                          Navigator.pop(ctx);
+                        },
+                        child: Text('$mins min'),
+                      ))
+                  .toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openQueueSheet(BuildContext context, YoinPlayerNotifier notifier) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0C0F1A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => Consumer(
+        builder: (ctx, modalRef, _) {
+          final live = modalRef.watch(yoinPlayerProvider);
+          final accent = YoinTheme.accentFrom(live.shaderColors);
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.queue_music_rounded, color: accent),
+                      const SizedBox(width: 10),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Up Next',
+                              style: TextStyle(
+                                  fontSize: 17, fontWeight: FontWeight.w900)),
+                          Text(
+                            'Track ${live.currentIndex + 1} of ${live.queue.length}',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 10.5,
+                              color: Colors.white.withValues(alpha: 0.55),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        tooltip: 'Save Queue as Playlist',
+                        onPressed: () =>
+                            _saveQueueAsPlaylist(ctx, live.queue),
+                        icon: Icon(Icons.playlist_add_check_rounded,
+                            color: accent, size: 22),
+                      ),
+                      if (live.queue.length - live.currentIndex > 1)
+                        IconButton(
+                          tooltip: 'Clear Upcoming',
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            notifier.clearUpcomingQueue();
+                          },
+                          icon: const Icon(Icons.clear_all_rounded,
+                              color: Colors.white60, size: 21),
+                        ),
+                      Switch(
+                        value: live.smartRadioEnabled,
+                        activeThumbColor: accent,
+                        onChanged: (_) => notifier.toggleSmartRadio(),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Drag handle to reorder • Swipe left to remove',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.white.withValues(alpha: 0.45),
+                      ),
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: ReorderableListView.builder(
+                    shrinkWrap: true,
+                    buildDefaultDragHandles: false,
+                    itemCount: live.queue.length,
+                    proxyDecorator: (child, _, _) => Material(
+                      color: const Color(0xFF171B2C),
+                      elevation: 8,
+                      borderRadius: BorderRadius.circular(14),
+                      child: child,
+                    ),
+                    onReorderItem: (oldIdx, newIdx) {
+                      HapticFeedback.selectionClick();
+                      notifier.reorderQueue(oldIdx, newIdx);
+                    },
+                    itemBuilder: (_, i) {
+                      final t = live.queue[i];
+                      final active = i == live.currentIndex;
+                      final parsed = MediaNameCleaner.parse(t.title);
+                      return Dismissible(
+                        key: ValueKey('q_${t.path}_$i'),
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 20),
+                          color: Colors.redAccent.withValues(alpha: 0.25),
+                          child: const Icon(Icons.delete_outline_rounded,
+                              color: Colors.redAccent),
+                        ),
+                        onDismissed: (_) {
+                          HapticFeedback.lightImpact();
+                          notifier.removeFromQueue(i);
+                        },
+                        child: ListTile(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            Navigator.pop(ctx);
+                            notifier.jumpToQueueIndex(i);
+                          },
+                          leading: TrackThumbnail(
+                              track: t, size: 42, isActive: active),
+                          title: Text(
+                            t.artistOverride != null ? t.title : parsed.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight:
+                                  active ? FontWeight.w800 : FontWeight.w500,
+                              color: active ? accent : Colors.white,
+                            ),
+                          ),
+                          subtitle: Text(
+                            t.artistOverride ?? parsed.artist ?? t.extension,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.white.withValues(alpha: 0.5)),
+                          ),
+                          trailing: ReorderableDragStartListener(
+                            index: i,
+                            child: const Padding(
+                              padding: EdgeInsets.all(8),
+                              child: Icon(Icons.drag_handle_rounded,
+                                  color: Colors.white38, size: 20),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(yoinPlayerProvider);
+    final visual = ref.watch(yoinVisualSettingsProvider);
+    final notifier = ref.read(yoinPlayerProvider.notifier);
+    final track = state.currentTrack;
+
+    if (track == null) return const SizedBox.shrink();
+
+    // Drive micro-vinyl spin only while playing & vinyl style active
+    if (state.isPlaying && visual.isVinyl) {
+      if (!_miniVinylCtrl.isAnimating) _miniVinylCtrl.repeat();
+    } else if (_miniVinylCtrl.isAnimating) {
+      _miniVinylCtrl.stop(canceled: false);
+    }
+
+    final screen = MediaQuery.sizeOf(context);
+    final colors = state.shaderColors;
+    final accent = YoinTheme.skinAccent(visual, colors);
+
+    final parsed = MediaNameCleaner.parse(track.title);
+    final displayTitle = state.activeOverride?.customTitle ??
+        (track.artistOverride != null ? track.title : parsed.title);
+    final displaySub = state.activeOverride?.customArtist ??
+        track.artistOverride ??
+        parsed.artist ??
+        YoinTheme.cleanFolderLabel(
+            track.folderPath.split(Platform.pathSeparator).last);
+
+    const miniHeight = 76.0;
+
+    return AnimatedBuilder(
+      animation: _expandCtrl,
+      builder: (context, _) {
+        final t = _expandCtrl.value;
+        final h = lerpDouble(miniHeight, screen.height, t)!;
+        final bottom = lerpDouble(widget.bottomDockClearance, 0.0, t)!;
+        final side = lerpDouble(visual.isMonolith ? 0.0 : 12.0, 0.0, t)!;
+        final radius = lerpDouble(
+          visual.isMonolith ? 0.0 : (visual.isHifi ? 12.0 : 24.0),
+          0.0,
+          t,
+        )!;
+
+        return Positioned(
+          left: side,
+          right: side,
+          bottom: bottom,
+          height: h,
+          child: GestureDetector(
+            onVerticalDragUpdate: (d) {
+              final delta = -d.delta.dy / (screen.height * 0.65);
+              _expandCtrl.value = (_expandCtrl.value + delta).clamp(0.0, 1.0);
+            },
+            onVerticalDragEnd: (d) {
+              final v = d.primaryVelocity ?? 0;
+              if (v < -450) {
+                expand();
+              } else if (v > 450) {
+                collapse();
+              } else if (_expandCtrl.value > 0.35) {
+                expand();
+              } else {
+                collapse();
+              }
+            },
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(radius),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Morphing Full Backdrop
+                  if (t > 0.02)
+                    _buildFullBackdrop(state, visual, colors)
+                  else
+                    const SizedBox.shrink(),
+
+                  // Flagship Mini-Player Surface
+                  if (t < 0.45)
+                    Opacity(
+                      opacity: (1.0 - t * 2.4).clamp(0.0, 1.0),
+                      child: _buildMiniBar(
+                        state: state,
+                        visual: visual,
+                        notifier: notifier,
+                        track: track,
+                        title: displayTitle,
+                        sub: displaySub,
+                        accent: accent,
+                        colors: colors,
+                        radius: radius,
+                      ),
+                    ),
+
+                  // Full Player Deck
+                  if (t > 0.15)
+                    Opacity(
+                      opacity: ((t - 0.15) / 0.85).clamp(0.0, 1.0),
+                      child: _buildFullDeck(
+                        context: context,
+                        state: state,
+                        visual: visual,
+                        notifier: notifier,
+                        track: track,
+                        title: displayTitle,
+                        sub: displaySub,
+                        accent: accent,
+                        secondaryAccent:
+                            colors.length > 2 ? colors[2] : colors[0],
+                        screen: screen,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildFullBackdrop(
+    YoinPlayerState state,
+    YoinVisualSettings visual,
+    List<Color> colors,
+  ) {
+    if (state.canvasMode && state.currentArtBytes != null) {
+      return CanvasMotionBackground(
+        artBytes: state.currentArtBytes!,
+        isPlaying: state.isPlaying,
+      );
+    }
+    if (visual.isMonolith) {
+      return const ColoredBox(color: Colors.black);
+    }
+    if (visual.isHifi) {
+      return const ColoredBox(color: YoinTheme.hifiBg);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FluidBackground(
+          isPlaying: state.isPlaying,
+          colorA: colors[0],
+          colorB: colors[1],
+          colorC: colors[2],
+        ),
+        if (state.currentArtBytes != null)
+          Opacity(
+            opacity: 0.24,
+            child: Image.memory(
+              state.currentArtBytes!,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+            ),
+          ),
+        Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.black.withValues(alpha: 0.28),
+                Colors.black.withValues(alpha: 0.52),
+                Colors.black.withValues(alpha: 0.90),
+              ],
+              stops: const [0.0, 0.5, 1.0],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMiniBar({
+    required YoinPlayerState state,
+    required YoinVisualSettings visual,
+    required YoinPlayerNotifier notifier,
+    required YoinTrack track,
+    required String title,
+    required String sub,
+    required Color accent,
+    required List<Color> colors,
+    required double radius,
+  }) {
+    final isMonoFont = visual.isHifi || visual.isMonolith;
+
+    final BoxDecoration deco = visual.isMonolith
+        ? BoxDecoration(
+            color: Colors.black,
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.34),
+              width: 1,
+            ),
+          )
+        : (visual.isHifi
+            ? BoxDecoration(
+                color: const Color(0xF614161D),
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(
+                  color: state.isPlaying
+                      ? accent.withValues(alpha: 0.52)
+                      : Colors.white.withValues(alpha: 0.16),
+                  width: 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.6),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              )
+            : BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.lerp(const Color(0xFF14192C), colors[0], 0.34)!
+                        .withValues(alpha: 0.95),
+                    Color.lerp(const Color(0xFF0A0D18), colors[1], 0.14)!
+                        .withValues(alpha: 0.97),
+                  ],
+                ),
+                border: Border.all(
+                  color: accent.withValues(alpha: 0.42),
+                  width: 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: (state.isPlaying ? colors[0] : Colors.black)
+                        .withValues(alpha: 0.48),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ));
+
+    final artCorner = visual.isVinyl
+        ? 99.0
+        : (visual.isMonolith ? 0.0 : (visual.isHifi ? 6.0 : 14.0));
+
+    Widget artThumb = Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(artCorner),
+        border: Border.all(
+          color: state.isPlaying
+              ? accent.withValues(alpha: 0.65)
+              : Colors.white.withValues(alpha: 0.22),
+          width: visual.isVinyl ? 1.8 : 1.0,
+        ),
+        boxShadow: (state.isPlaying && !visual.isMonolith)
+            ? [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.35),
+                  blurRadius: 12,
+                ),
+              ]
+            : null,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            switchInCurve: Curves.easeOut,
+            child: SizedBox.expand(
+              key: ValueKey('mini_art_${track.path}_${state.currentArtBytes?.length ?? 0}'),
+              child: state.currentArtBytes != null
+                  ? Image.memory(
+                      state.currentArtBytes!,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                    )
+                  : TrackThumbnail(track: track, size: 48, radius: 0),
+            ),
+          ),
+          if (visual.isVinyl)
+            Center(
+              child: Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black,
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.65),
+                    width: 1.2,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (visual.isVinyl) {
+      artThumb = AnimatedBuilder(
+        animation: _miniVinylCtrl,
+        builder: (_, child) => Transform.rotate(
+          angle: _miniVinylCtrl.value * 2 * pi,
+          child: child,
+        ),
+        child: artThumb,
+      );
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        expand();
+      },
+      onHorizontalDragUpdate: (d) {
+        setState(() {
+          _miniSwipeDx = (_miniSwipeDx + d.delta.dx).clamp(-64.0, 64.0);
+        });
+      },
+      onHorizontalDragEnd: (d) {
+        final v = d.primaryVelocity ?? 0;
+        final dx = _miniSwipeDx;
+        setState(() => _miniSwipeDx = 0.0);
+        if (v < -260 || dx < -42) {
+          HapticFeedback.lightImpact();
+          notifier.next();
+        } else if (v > 260 || dx > 42) {
+          HapticFeedback.lightImpact();
+          notifier.previous();
+        }
+      },
+      onHorizontalDragCancel: () => setState(() => _miniSwipeDx = 0.0),
+      child: Container(
+        decoration: deco,
+        child: Column(
+          children: [
+            // Subtle Top Drag Grip Indicator
+            Padding(
+              padding: const EdgeInsets.only(top: 5, bottom: 1),
+              child: Container(
+                width: visual.isMonolith ? 36 : 28,
+                height: visual.isMonolith ? 2 : 3,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.24),
+                  borderRadius:
+                      BorderRadius.circular(visual.isMonolith ? 0 : 99),
+                ),
+              ),
+            ),
+
+            // Main Row
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 6, 3),
+                child: Row(
+                  children: [
+                    // Slide-Animated Art + Title/Lyric Block (physically glides on swipe!)
+                    Expanded(
+                      child: AnimatedContainer(
+                        duration: _miniSwipeDx == 0.0
+                            ? const Duration(milliseconds: 220)
+                            : Duration.zero,
+                        curve: Curves.easeOutCubic,
+                        transform: Matrix4.translationValues(_miniSwipeDx * 0.55, 0, 0),
+                        child: Row(
+                          children: [
+                            artThumb,
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      if (visual.isHifi) ...[
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          margin:
+                                              const EdgeInsets.only(right: 6),
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: state.isPlaying
+                                                ? accent
+                                                : Colors.white24,
+                                          ),
+                                        ),
+                                      ],
+                                      Expanded(
+                                        child: YoinMarqueeText(
+                                          text: visual.isMonolith
+                                              ? title.toUpperCase()
+                                              : title,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 13.5,
+                                            letterSpacing:
+                                                visual.isMonolith ? 0.5 : -0.2,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  // Live Synced Lyric Ticker OR Artist + Remaining Time
+                                  ValueListenableBuilder<Duration>(
+                                    valueListenable: notifier.positionNotifier,
+                                    builder: (_, pos, _) {
+                                      String? lyricLine;
+                                      if (state.isPlaying &&
+                                          state.lyricsSynced &&
+                                          state.lyrics.isNotEmpty) {
+                                        final effMs = pos.inMilliseconds + state.lyricsOffsetMs;
+                                        final idx = LyricsEngine.activeIndexFor(
+                                            state.lyrics,
+                                            Duration(milliseconds: effMs < 0 ? 0 : effMs));
+                                        if (idx >= 0 &&
+                                            idx < state.lyrics.length) {
+                                          lyricLine = state.lyrics[idx].text;
+                                        }
+                                      }
+                                      final dur =
+                                          notifier.durationNotifier.value;
+                                      final rem = dur > pos
+                                          ? dur - pos
+                                          : Duration.zero;
+                                      final remStr = dur > Duration.zero
+                                          ? ' · -${_fmt(rem)}'
+                                          : '';
+
+                                      if (state.isResolvingStream) {
+                                        return Text(
+                                          'CONNECTING YT MUSIC...',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontFamily: 'monospace',
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: accent,
+                                          ),
+                                        );
+                                      }
+
+                                      if (lyricLine != null &&
+                                          lyricLine.isNotEmpty &&
+                                          lyricLine != '• • •') {
+                                        return Text(
+                                          lyricLine,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontFamily:
+                                                isMonoFont ? 'monospace' : null,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: accent,
+                                          ),
+                                        );
+                                      }
+
+                                      return Text(
+                                        isMonoFont
+                                            ? '${sub.toUpperCase()}$remStr'
+                                            : '$sub$remStr',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily:
+                                              isMonoFont ? 'monospace' : null,
+                                          fontSize: 10.5,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.62),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    // Live Micro-FFT Spectrum Bars (10 bands, native FFT!)
+                    if (state.isPlaying) ...[
+                      const SizedBox(width: 4),
+                      _MiniFftBars(
+                        isPlaying: state.isPlaying,
+                        accent: accent,
+                        seed: track.path,
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+
+                    // Quick Favorite Toggle
+                    SizedBox(
+                      width: 34,
+                      height: 36,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          notifier.toggleFavoriteCurrent();
+                        },
+                        icon: Icon(
+                          state.isFavorite
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_border_rounded,
+                          size: 19,
+                          color: state.isFavorite
+                              ? Colors.pinkAccent
+                              : Colors.white54,
+                        ),
+                      ),
+                    ),
+
+                    // Morphing Play/Pause Key
+                    GestureDetector(
+                      onTap: state.isResolvingStream
+                          ? null
+                          : () {
+                              HapticFeedback.mediumImpact();
+                              notifier.togglePlayPause();
+                            },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: visual.isHifi ? accent : Colors.white,
+                          borderRadius: BorderRadius.circular(
+                            visual.isMonolith
+                                ? 0
+                                : (visual.isHifi
+                                    ? 7
+                                    : (state.isPlaying ? 12 : 19)),
+                          ),
+                        ),
+                        child: state.isResolvingStream
+                            ? const Center(
+                                child: SizedBox(
+                                  width: 17,
+                                  height: 17,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                    color: Colors.black,
+                                  ),
+                                ),
+                              )
+                            : Icon(
+                                state.isPlaying
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                color: Colors.black,
+                                size: 22,
+                              ),
+                      ),
+                    ),
+
+                    // Quick Next Button
+                    SizedBox(
+                      width: 34,
+                      height: 36,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          notifier.next();
+                        },
+                        icon: const Icon(
+                          Icons.skip_next_rounded,
+                          size: 22,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Interactive Glowing Progress Track (Tap anywhere along bar to seek!)
+            ValueListenableBuilder<Duration>(
+              valueListenable: notifier.positionNotifier,
+              builder: (_, pos, _) {
+                final dur = notifier.durationNotifier.value;
+                final frac = dur.inMilliseconds > 0
+                    ? (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
+                    : 0.0;
+                return LayoutBuilder(
+                  builder: (_, box) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (d) {
+                      if (dur.inMilliseconds <= 0) return;
+                      final f =
+                          (d.localPosition.dx / box.maxWidth).clamp(0.0, 1.0);
+                      HapticFeedback.selectionClick();
+                      notifier.seek(
+                        Duration(
+                            milliseconds: (f * dur.inMilliseconds).round()),
+                      );
+                    },
+                    child: SizedBox(
+                      height: 6,
+                      width: box.maxWidth,
+                      child: CustomPaint(
+                        painter: _MiniProgressPainter(
+                          progress: frac,
+                          accent: accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFullDeck({
+    required BuildContext context,
+    required YoinPlayerState state,
+    required YoinVisualSettings visual,
+    required YoinPlayerNotifier notifier,
+    required YoinTrack track,
+    required String title,
+    required String sub,
+    required Color accent,
+    required Color secondaryAccent,
+    required Size screen,
+  }) {
+    final artSize =
+        min(screen.width * 0.66, screen.height * 0.30).clamp(175.0, 265.0);
+    final isMonoFont = visual.isHifi || visual.isMonolith;
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+        child: Column(
+          children: [
+            // Top Bar: Collapse | Skin Flipper | Lyrics Toggle
+            Row(
+              children: [
+                GestureDetector(
+                  onTap: collapse,
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(
+                        visual.isMonolith ? 0 : (visual.isHifi ? 6 : 99),
+                      ),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                      ),
+                    ),
+                    child: const Icon(Icons.keyboard_arrow_down_rounded,
+                        size: 24, color: Colors.white),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                GestureDetector(
+                  onTap: () {
+                    HapticFeedback.mediumImpact();
+                    ref.read(yoinVisualSettingsProvider.notifier).cycleSkin();
+                  },
+                  onLongPress: () => showModalBottomSheet<void>(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    builder: (_) => AppearanceSheet(accentColor: accent),
+                  ),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(
+                        visual.isMonolith ? 0 : (visual.isHifi ? 6 : 99),
+                      ),
+                      border: Border.all(color: accent.withValues(alpha: 0.65)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.layers_rounded, size: 13, color: accent),
+                        const SizedBox(width: 5),
+                        Text(
+                          visual.skinShortLabel,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 10,
+                            letterSpacing: 1.1,
+                            fontWeight: FontWeight.w900,
+                            color: accent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const Spacer(),
+                ValueListenableBuilder<bool>(
+                  valueListenable: NativeFftEngine.instance.isLive,
+                  builder: (_, live, _) => Text(
+                    '${track.extension}${live ? ' · FFT' : ''}',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10,
+                      letterSpacing: 1.2,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white.withValues(alpha: 0.55),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _showLyrics = !_showLyrics);
+                  },
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: _showLyrics
+                          ? accent
+                          : Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(
+                        visual.isMonolith ? 0 : (visual.isHifi ? 6 : 99),
+                      ),
+                      border: Border.all(
+                        color: _showLyrics
+                            ? accent
+                            : Colors.white.withValues(alpha: 0.16),
+                      ),
+                    ),
+                    child: Icon(
+                      _showLyrics ? Icons.album_rounded : Icons.lyrics_rounded,
+                      size: 19,
+                      color: _showLyrics ? Colors.black : Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            if (visual.isMonolith)
+              Divider(
+                height: 14,
+                thickness: 1,
+                color: Colors.white.withValues(alpha: 0.18),
+              ),
+
+            // CENTER STAGE
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 240),
+                child: _showLyrics
+                    ? Column(
+                        key: const ValueKey('lyrics'),
+                        children: [
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton.icon(
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const LyricsSyncEditor(),
+                                ),
+                              ),
+                              icon: const Icon(Icons.edit_note_rounded, size: 17),
+                              label: const Text('Tap-to-Sync'),
+                              style:
+                                  TextButton.styleFrom(foregroundColor: accent),
+                            ),
+                          ),
+                          Expanded(
+                            child: ValueListenableBuilder<Duration>(
+                              valueListenable: notifier.positionNotifier,
+                              builder: (_, pos, _) => KineticLyricsView(
+                                lines: state.lyrics,
+                                isSynced: state.lyricsSynced,
+                                position: pos,
+                                onSeek: notifier.seek,
+                                onRetryFetch: () =>
+                                    notifier.fetchLyricsOnline(forceRetry: true),
+                                isFetching: state.isFetchingLyrics,
+                                offsetMs: state.lyricsOffsetMs,
+                                onAdjustOffset: (d) =>
+                                    notifier.adjustLyricsOffset(d),
+                                onResetOffset: () =>
+                                    notifier.resetLyricsOffset(),
+                                trackTitle: title,
+                                artistName: sub,
+                                accentColor: accent,
+                                artBytes: state.currentArtBytes,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : GestureDetector(
+                        key: ValueKey('stage_${visual.skin.name}'),
+                        onDoubleTapDown: (d) => _lastStageTapPos = d.localPosition,
+                        onDoubleTap: () {
+                          final dx = _lastStageTapPos?.dx ?? (screen.width / 2);
+                          final isLeft = dx < (screen.width - 36) / 2;
+                          _triggerDoubleTapSeek(isLeft ? -10 : 10, notifier);
+                        },
+                        onHorizontalDragEnd: (d) {
+                          final v = d.primaryVelocity ?? 0;
+                          if (v < -320) {
+                            HapticFeedback.lightImpact();
+                            notifier.next();
+                          }
+                          if (v > 320) {
+                            HapticFeedback.lightImpact();
+                            notifier.previous();
+                          }
+                        },
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (track.isVideo && state.videoMode)
+                              GestureDetector(
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        const ProVideoPlayerScreen(),
+                                  ),
+                                ),
+                                child: ClipRRect(
+                                  borderRadius:
+                                      BorderRadius.circular(visual.cardRadius),
+                                  child: AspectRatio(
+                                    aspectRatio: 16 / 9,
+                                    child: Video(
+                                      controller: notifier.videoController,
+                                      controls: NoVideoControls,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else if (visual.isEditorial)
+                              AudioRingVisualizer(
+                                enabled: visual.ringVisualizerEnabled,
+                                isPlaying: state.isPlaying,
+                                isCircular: visual.isVinyl,
+                                accentColor: accent,
+                                secondaryColor: secondaryAccent,
+                                seed: track.path,
+                                bassBoost: state.soundLab.bassBoost,
+                                positionNotifier: notifier.positionNotifier,
+                                artRadius: 28,
+                                child: visual.isVinyl
+                                    ? VinylDiscWidget(
+                                        size: artSize,
+                                        isPlaying: state.isPlaying,
+                                        accentColor: accent,
+                                        track: track,
+                                        artBytes: state.currentArtBytes,
+                                      )
+                                    : ClipRRect(
+                                        borderRadius: BorderRadius.circular(28),
+                                        child: SizedBox(
+                                          width: artSize,
+                                          height: artSize,
+                                          child: AnimatedSwitcher(
+                                            duration: const Duration(milliseconds: 340),
+                                            transitionBuilder: (child, anim) =>
+                                                FadeTransition(
+                                              opacity: anim,
+                                              child: ScaleTransition(
+                                                scale: Tween<double>(
+                                                  begin: 0.96,
+                                                  end: 1.0,
+                                                ).animate(CurvedAnimation(
+                                                  parent: anim,
+                                                  curve: Curves.easeOutCubic,
+                                                )),
+                                                child: child,
+                                              ),
+                                            ),
+                                            child: SizedBox.expand(
+                                              key: ValueKey(
+                                                  'ed_art_${track.path}_${state.currentArtBytes?.length ?? 0}'),
+                                              child: state.currentArtBytes != null
+                                                  ? Image.memory(
+                                                      state.currentArtBytes!,
+                                                      fit: BoxFit.cover,
+                                                      gaplessPlayback: true,
+                                                    )
+                                                  : TrackThumbnail(
+                                                      track: track,
+                                                      size: artSize,
+                                                      radius: 28,
+                                                    ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                              )
+                            else
+                              Column(
+                                children: [
+                                  Container(
+                                    width: artSize,
+                                    height: artSize,
+                                    padding: EdgeInsets.all(
+                                        visual.isMonolith ? 4 : 6),
+                                    decoration: BoxDecoration(
+                                      color: visual.isMonolith
+                                          ? Colors.black
+                                          : const Color(0xFF171920),
+                                      borderRadius: BorderRadius.circular(
+                                          visual.isMonolith ? 0 : 8),
+                                      border: Border.all(
+                                        color: visual.isMonolith
+                                            ? Colors.white
+                                                .withValues(alpha: 0.35)
+                                            : Colors.white
+                                                .withValues(alpha: 0.14),
+                                      ),
+                                    ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(
+                                          visual.isMonolith ? 0 : 4),
+                                      child: AnimatedSwitcher(
+                                        duration: const Duration(milliseconds: 300),
+                                        child: SizedBox.expand(
+                                          key: ValueKey(
+                                              'hf_art_${track.path}_${state.currentArtBytes?.length ?? 0}'),
+                                          child: state.currentArtBytes != null
+                                              ? Image.memory(
+                                                  state.currentArtBytes!,
+                                                  fit: BoxFit.cover,
+                                                  gaplessPlayback: true,
+                                                )
+                                              : TrackThumbnail(
+                                                  track: track,
+                                                  size: artSize,
+                                                  radius: 0,
+                                                ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  LiveFftBarStrip(
+                                    isPlaying: state.isPlaying,
+                                    accentColor: accent,
+                                    seed: track.path,
+                                    style: visual.isHifi
+                                        ? FftStripStyle.hifiLed
+                                        : FftStripStyle.monolithBrutal,
+                                    height: visual.isMonolith ? 44 : 36,
+                                  ),
+                                ],
+                              ),
+
+                            const SizedBox(height: 10),
+
+                            SizedBox(
+                              height: 30,
+                              child: GestureDetector(
+                                onTap: () => setState(() => _showLyrics = true),
+                                child: ValueListenableBuilder<Duration>(
+                                  valueListenable: notifier.positionNotifier,
+                                  builder: (_, pos, _) {
+                                    final idx = (state.lyricsSynced &&
+                                            state.lyrics.isNotEmpty)
+                                        ? LyricsEngine.activeIndexFor(
+                                            state.lyrics,
+                                            Duration(milliseconds: (pos.inMilliseconds + state.lyricsOffsetMs).clamp(0, 1 << 30)))
+                                        : -1;
+                                    final line = (idx >= 0 &&
+                                            idx < state.lyrics.length)
+                                        ? state.lyrics[idx].text
+                                        : null;
+                                    if (line != null) {
+                                      return Center(
+                                        child: Text(
+                                          line,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontFamily: isMonoFont
+                                                ? 'monospace'
+                                                : null,
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: accent,
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    return const SizedBox.shrink();
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        IgnorePointer(
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 180),
+                            opacity: _seekHudDir == 0 ? 0.0 : 1.0,
+                            child: Align(
+                              alignment: _seekHudDir < 0
+                                  ? const Alignment(-0.68, -0.1)
+                                  : const Alignment(0.68, -0.1),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.78),
+                                  borderRadius: BorderRadius.circular(
+                                      visual.isMonolith ? 0 : 99),
+                                  border: Border.all(
+                                      color: accent.withValues(alpha: 0.85)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _seekHudDir < 0
+                                          ? Icons.replay_10_rounded
+                                          : Icons.forward_10_rounded,
+                                      color: accent,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      _seekHudDir < 0 ? '-10s' : '+10s',
+                                      style: TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w900,
+                                        color: accent,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ),
+            ),
+
+            // Title + Heart + Playlist
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      YoinMarqueeText(
+                        text: visual.isMonolith ? title.toUpperCase() : title,
+                        style: TextStyle(
+                          fontSize: visual.isEditorial ? 24 : 20,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: visual.isMonolith ? 0.8 : -0.4,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        isMonoFont ? sub.toUpperCase() : sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: isMonoFont ? 'monospace' : null,
+                          fontSize: 12,
+                          color: Colors.white.withValues(alpha: 0.62),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    notifier.toggleFavoriteCurrent();
+                  },
+                  icon: Icon(
+                    state.isFavorite
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    color: state.isFavorite ? Colors.pinkAccent : Colors.white70,
+                  ),
+                ),
+                if (track.isStream)
+                  TrackDownloadButton(track: track, accent: accent, iconSize: 22),
+                IconButton(
+                  onPressed: () => _openAddToPlaylist(context, track),
+                  icon: const Icon(Icons.playlist_add_rounded,
+                      color: Colors.white70),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 4),
+
+            // Waveform + Timestamps + A-B Loop / Highlights Bar
+            ValueListenableBuilder<Duration>(
+              valueListenable: notifier.positionNotifier,
+              builder: (_, pos, _) {
+                final dur = notifier.durationNotifier.value;
+                final maxMs = dur.inMilliseconds.clamp(1, 1 << 31);
+                final progress = (pos.inMilliseconds / maxMs).clamp(0.0, 1.0);
+                final pinFractions = state.bookmarks
+                    .map((b) => (b.positionMs / maxMs).clamp(0.0, 1.0))
+                    .toList();
+                final loopA = state.loopPointA ??
+                    (state.highlightsMode ? state.savedHighlight?.start : null);
+                final loopB = state.loopPointB ??
+                    (state.highlightsMode ? state.savedHighlight?.end : null);
+
+                return Column(
+                  children: [
+                    WaveformSeekbar(
+                      seed: track.path,
+                      progress: progress,
+                      isPlaying: state.isPlaying,
+                      accentColor: accent,
+                      pinFractions: pinFractions,
+                      loopStartFraction:
+                          loopA != null ? loopA.inMilliseconds / maxMs : null,
+                      loopEndFraction:
+                          loopB != null ? loopB.inMilliseconds / maxMs : null,
+                      onSeekFraction: (f) => notifier.seek(
+                        Duration(milliseconds: (f * maxMs).round()),
+                      ),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(_fmt(pos), style: YoinTheme.tabular()),
+                        Row(
+                          children: [
+                            GestureDetector(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                notifier.tapAbLoop();
+                              },
+                              child: Text(
+                                state.loopPointA == null
+                                    ? '[A-B]'
+                                    : (state.loopPointB == null
+                                        ? '[SET B]'
+                                        : '[LOOP ON]'),
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: state.loopPointA != null
+                                      ? accent
+                                      : Colors.white54,
+                                ),
+                              ),
+                            ),
+                            if (state.loopPointA != null &&
+                                state.loopPointB != null) ...[
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: () async {
+                                  await notifier.saveCurrentLoopAsHighlight();
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        duration: Duration(seconds: 1),
+                                        content: Text('Saved Best Part!'),
+                                      ),
+                                    );
+                                  }
+                                },
+                                child: const Text(
+                                  '[SAVE]',
+                                  style: TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.amberAccent,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 10),
+                            GestureDetector(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                notifier.toggleHighlightsMode();
+                              },
+                              child: Text(
+                                state.highlightsMode ? '⚡ BEST: ON' : '⚡ BEST',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: state.highlightsMode
+                                      ? Colors.amberAccent
+                                      : Colors.white54,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(_fmt(dur), style: YoinTheme.tabular()),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
+
+            const SizedBox(height: 10),
+
+            // Transport Deck
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                IconButton(
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    notifier.toggleShuffle();
+                  },
+                  icon: Icon(
+                    Icons.shuffle_rounded,
+                    color: state.isShuffle ? accent : Colors.white38,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    notifier.previous();
+                  },
+                  iconSize: 38,
+                  icon: const Icon(Icons.skip_previous_rounded,
+                      color: Colors.white),
+                ),
+                GestureDetector(
+                  onTap: state.isResolvingStream
+                      ? null
+                      : () {
+                          HapticFeedback.mediumImpact();
+                          notifier.togglePlayPause();
+                        },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    width: visual.isHifi ? 88 : (state.isPlaying ? 78 : 68),
+                    height: visual.isHifi ? 56 : 68,
+                    decoration: BoxDecoration(
+                      color: visual.isHifi ? accent : Colors.white,
+                      borderRadius: BorderRadius.circular(
+                        visual.isMonolith
+                            ? 0
+                            : (visual.isHifi ? 8 : (state.isPlaying ? 22 : 34)),
+                      ),
+                    ),
+                    child: state.isResolvingStream
+                        ? const Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 3,
+                                color: Colors.black,
+                              ),
+                            ),
+                          )
+                        : Icon(
+                            state.isPlaying
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            size: 36,
+                            color: Colors.black,
+                          ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    notifier.next();
+                  },
+                  iconSize: 38,
+                  icon: const Icon(Icons.skip_next_rounded, color: Colors.white),
+                ),
+                IconButton(
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    notifier.cycleRepeat();
+                  },
+                  icon: Icon(
+                    state.repeatMode == PlaylistMode.single
+                        ? Icons.repeat_one_rounded
+                        : Icons.repeat_rounded,
+                    color: state.repeatMode != PlaylistMode.none
+                        ? accent
+                        : Colors.white38,
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 10),
+
+            // Utility Strip
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              decoration: BoxDecoration(
+                color: visual.isMonolith
+                    ? Colors.black
+                    : Colors.white.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(visual.cardRadius),
+                border: Border.all(
+                  color: Colors.white.withValues(
+                      alpha: visual.isMonolith ? 0.25 : 0.12),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _MiniToolBtn(
+                    icon: track.isVideo
+                        ? Icons.fullscreen_rounded
+                        : Icons.motion_photos_on_rounded,
+                    label: track.isVideo ? 'PRO' : 'CANVAS',
+                    active: !track.isVideo && state.canvasMode,
+                    accent: accent,
+                    onTap: () {
+                      if (track.isVideo) {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => const ProVideoPlayerScreen(),
+                          ),
+                        );
+                      } else {
+                        notifier.toggleCanvasMode();
+                      }
+                    },
+                  ),
+                  _MiniToolBtn(
+                    icon: Icons.graphic_eq_rounded,
+                    label: 'SOUND',
+                    active: state.soundLab.isModified ||
+                        state.crossfadeSeconds > 0,
+                    accent: accent,
+                    onTap: () => showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => const SoundLabSheet(),
+                    ),
+                  ),
+                  _MiniToolBtn(
+                    icon: Icons.speed_rounded,
+                    label: state.soundLab.hasSpeedOrPitch
+                        ? (state.soundLab.pitchSemitones.abs() >= 0.05
+                            ? '${state.soundLab.pitchSemitones > 0 ? '+' : ''}${state.soundLab.pitchSemitones.toStringAsFixed(0)}st'
+                            : '${state.soundLab.speed.toStringAsFixed(2)}×')
+                        : 'SPEED',
+                    active: state.soundLab.hasSpeedOrPitch,
+                    accent: accent,
+                    onTap: () => showModalBottomSheet<void>(
+                      context: context,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => const SpeedPitchSheet(),
+                    ),
+                  ),
+                  _MiniToolBtn(
+                    icon: Icons.bedtime_rounded,
+                    label: state.sleepRemaining != null
+                        ? _fmt(state.sleepRemaining!)
+                        : 'SLEEP',
+                    active: state.sleepRemaining != null,
+                    accent: accent,
+                    onTap: () => _openSleepTimerSheet(
+                        context, state.sleepRemaining, notifier),
+                  ),
+                  _MiniToolBtn(
+                    icon: Icons.edit_rounded,
+                    label: 'TAG',
+                    active: false,
+                    accent: accent,
+                    onTap: () => showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => TagCoverEditorSheet(
+                        track: track,
+                        existingOverride: state.activeOverride,
+                      ),
+                    ),
+                  ),
+                  _MiniToolBtn(
+                    icon: Icons.queue_music_rounded,
+                    label: 'QUEUE',
+                    active: false,
+                    accent: accent,
+                    onTap: () => _openQueueSheet(context, notifier),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniProgressPainter extends CustomPainter {
+  _MiniProgressPainter({required this.progress, required this.accent});
+  final double progress;
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final y = size.height - 2.0;
+    final bgPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.12)
+      ..strokeWidth = 2.6
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(0, y), Offset(size.width, y), bgPaint);
+
+    final fillX = (progress * size.width).clamp(0.0, size.width);
+    if (fillX > 0) {
+      final fgPaint = Paint()
+        ..color = accent
+        ..strokeWidth = 2.8
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(0, y), Offset(fillX, y), fgPaint);
+
+      // Subtle glowing playhead bead
+      canvas.drawCircle(
+        Offset(fillX, y),
+        4.2,
+        Paint()..color = accent.withValues(alpha: 0.35),
+      );
+      canvas.drawCircle(
+        Offset(fillX, y),
+        2.1,
+        Paint()..color = Colors.white,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniProgressPainter old) =>
+      old.progress != progress || old.accent != accent;
+}
+
+class _MiniFftState extends ChangeNotifier {
+  final List<double> bars = List<double>.filled(8, 0.15);
+
+  void step(bool isPlaying, double t, int seed) {
+    final live = NativeFftEngine.instance.isLive.value;
+    final raw = NativeFftEngine.instance.bands.value;
+    for (var i = 0; i < 8; i++) {
+      double target;
+      if (!isPlaying) {
+        target = 0.12;
+      } else if (live) {
+        target = (0.14 + raw[i * 6] * 0.95).clamp(0.12, 1.0);
+      } else {
+        final w = 0.5 + 0.5 * sin(t * 6.5 + i * 0.9 + (seed % 7));
+        target = (0.18 + w * 0.82).clamp(0.15, 1.0);
+      }
+      bars[i] += (target - bars[i]) * 0.38;
+    }
+    notifyListeners();
+  }
+}
+
+class _MiniFftBars extends StatefulWidget {
+  const _MiniFftBars({
+    required this.isPlaying,
+    required this.accent,
+    required this.seed,
+  });
+
+  final bool isPlaying;
+  final Color accent;
+  final String seed;
+
+  @override
+  State<_MiniFftBars> createState() => _MiniFftBarsState();
+}
+
+class _MiniFftBarsState extends State<_MiniFftBars>
+    with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  final _state = _MiniFftState();
+  int _lastMs = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker((elapsed) {
+      final ms = elapsed.inMilliseconds;
+      if (ms - _lastMs < 32) return;
+      _lastMs = ms;
+      final hash = widget.seed.codeUnits.fold<int>(7, (a, b) => a + b);
+      _state.step(widget.isPlaying, ms / 1000.0, hash);
+    })..start();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _state.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: SizedBox(
+        width: 26,
+        height: 18,
+        child: CustomPaint(
+          painter: _MiniFftPainter(state: _state, accent: widget.accent),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniFftPainter extends CustomPainter {
+  _MiniFftPainter({required this.state, required this.accent})
+      : super(repaint: state);
+  final _MiniFftState state;
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const count = 8;
+    final slot = size.width / count;
+    final barW = (slot * 0.55).clamp(1.5, 2.6);
+    final paint = Paint()..color = accent;
+
+    for (var i = 0; i < count; i++) {
+      final h = (state.bars[i] * size.height).clamp(2.5, size.height);
+      final x = i * slot + (slot - barW) / 2;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, (size.height - h) / 2, barW, h),
+          const Radius.circular(2),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniFftPainter old) => old.accent != accent;
+}
+
+class _MiniToolBtn extends StatelessWidget {
+  const _MiniToolBtn({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = active ? accent : Colors.white.withValues(alpha: 0.72);
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: c),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+                color: c,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

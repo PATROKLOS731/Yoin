@@ -1,0 +1,429 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import '../../engine/media_name_cleaner.dart';
+import '../../engine/yt_music_client.dart';
+
+typedef StrMap = Map<String, String>;
+
+class LyricWord {
+  const LyricWord({required this.start, required this.text});
+  final Duration start;
+  final String text;
+}
+
+class LyricLine {
+  const LyricLine({
+    required this.start,
+    required this.text,
+    this.words = const [],
+  });
+
+  final Duration start;
+  final String text;
+  final List<LyricWord> words;
+}
+
+class LyricsResult {
+  const LyricsResult({
+    this.lines = const [],
+    this.isSynced = true,
+  });
+
+  final List<LyricLine> lines;
+  final bool isSynced;
+
+  bool get isEmpty => lines.isEmpty;
+  bool get isNotEmpty => lines.isNotEmpty;
+}
+
+class LyricsEngine {
+  static final _lineTagRe = RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
+  static final _wordTagRe = RegExp(r'<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>');
+  static final _srtTimeRe = RegExp(
+    r'(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})',
+  );
+  static Directory? _cacheDir;
+
+  static Future<Directory> _getCacheDir() async {
+    if (_cacheDir != null) return _cacheDir!;
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory(p.join(tmp.path, 'yoin_lyrics'));
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    _cacheDir = dir;
+    return dir;
+  }
+
+  static String _hashPath(String path) {
+    final hash = path.codeUnits.fold<int>(
+      5381,
+      (acc, c) => ((acc << 5) + acc + c) & 0x7FFFFFFF,
+    );
+    return '$hash';
+  }
+
+  static Future<LyricsResult> loadFromSidecar(String mediaPath) async {
+    if (!mediaPath.startsWith('yoin_stream://')) {
+      final lrc = File(p.setExtension(mediaPath, '.lrc'));
+      if (lrc.existsSync()) {
+        final parsed = parseLrc(await lrc.readAsString());
+        if (parsed.isNotEmpty) return LyricsResult(lines: parsed, isSynced: true);
+      }
+      final srt = File(p.setExtension(mediaPath, '.srt'));
+      if (srt.existsSync()) {
+        final parsed = parseSrt(await srt.readAsString());
+        if (parsed.isNotEmpty) return LyricsResult(lines: parsed, isSynced: true);
+      }
+    }
+
+    try {
+      final dir = await _getCacheDir();
+      final hash = _hashPath(mediaPath);
+      final cachedLrc = File(p.join(dir.path, '$hash.lrc'));
+      if (cachedLrc.existsSync()) {
+        final parsed = parseLrc(await cachedLrc.readAsString());
+        if (parsed.isNotEmpty) return LyricsResult(lines: parsed, isSynced: true);
+      }
+      final cachedTxt = File(p.join(dir.path, '$hash.txt'));
+      if (cachedTxt.existsSync()) {
+        final parsed = parsePlain(await cachedTxt.readAsString());
+        if (parsed.isNotEmpty) {
+          return LyricsResult(lines: parsed, isSynced: false);
+        }
+      }
+    } catch (_) {}
+
+    return const LyricsResult();
+  }
+
+  /// Smart Lyrics Waterfall: YT Music Synced (MPLYt timedLyricsData) <-> LRCLIB Synced -> Plain -> Offline Cache.
+  static Future<LyricsResult> fetchAndCacheBestLyrics({
+    required String mediaPath,
+    required String rawTitle,
+    String? ytVideoId,
+    Duration? duration,
+    bool forceRetry = false,
+  }) async {
+    final dir = await _getCacheDir();
+    final hash = _hashPath(mediaPath);
+    final missFile = File(p.join(dir.path, '$hash.miss'));
+    if (!forceRetry && missFile.existsSync()) {
+      return const LyricsResult();
+    }
+
+    final isStream = mediaPath.startsWith('yoin_stream://');
+    LyricsResult? plainFallback;
+
+    // 1. If we already have a YT Music videoId, try YT Music native synced lyrics FIRST!
+    if (ytVideoId != null && ytVideoId.length == 11) {
+      final ytm = await YtMusicClient.fetchLyricsForVideoId(ytVideoId);
+      if (ytm.isNotEmpty) {
+        final mapped = ytm.lines
+            .map((e) => LyricLine(start: e.start, text: e.text))
+            .toList();
+        if (ytm.isSynced) {
+          return saveCustomLrc(
+            mediaPath: mediaPath,
+            isStream: isStream,
+            lines: mapped,
+          );
+        }
+        plainFallback = LyricsResult(lines: mapped, isSynced: false);
+      }
+    }
+
+    // 2. Try LRCLIB (fast open-source synced LRC)
+    final lrcRes = await fetchAndCacheLrclib(
+      mediaPath: mediaPath,
+      rawTitle: rawTitle,
+      duration: duration,
+      forceRetry: true,
+      writeMissMarker: false,
+    );
+    if (lrcRes.isNotEmpty && lrcRes.isSynced) {
+      return lrcRes;
+    }
+    if (lrcRes.isNotEmpty && plainFallback == null) {
+      plainFallback = lrcRes;
+    }
+
+    // 3. Offline file (or non-YT stream): search YT Music for its MPLYt synced lyrics!
+    if (ytVideoId == null) {
+      final parsed = MediaNameCleaner.parse(rawTitle);
+      if (parsed.searchQuery.length >= 2) {
+        final ytm = await YtMusicClient.fetchLyricsByQuery(parsed.searchQuery);
+        if (ytm.isNotEmpty) {
+          final mapped = ytm.lines
+              .map((e) => LyricLine(start: e.start, text: e.text))
+              .toList();
+          if (ytm.isSynced) {
+            return saveCustomLrc(
+              mediaPath: mediaPath,
+              isStream: isStream,
+              lines: mapped,
+            );
+          }
+          plainFallback ??= LyricsResult(lines: mapped, isSynced: false);
+        }
+      }
+    }
+
+    // 4. Save plain lyrics offline if that's the best available
+    if (plainFallback != null && plainFallback.isNotEmpty) {
+      try {
+        if (missFile.existsSync()) missFile.deleteSync();
+        await File(p.join(dir.path, '$hash.txt'))
+            .writeAsString(plainFallback.lines.map((l) => l.text).join('\n'));
+      } catch (_) {}
+      return plainFallback;
+    }
+
+    try {
+      await missFile.writeAsString('0');
+    } catch (_) {}
+    return const LyricsResult();
+  }
+
+  static List<LyricLine> parseLrc(String raw) {
+    final lines = <LyricLine>[];
+
+    for (final rawLine in raw.split(RegExp(r'\r?\n'))) {
+      final matches = _lineTagRe.allMatches(rawLine).toList();
+      if (matches.isEmpty) continue;
+
+      final body = rawLine.substring(matches.last.end).trim();
+      final wordMatches = _wordTagRe.allMatches(body).toList();
+      final words = <LyricWord>[];
+      var plainText = body;
+
+      if (wordMatches.isNotEmpty) {
+        for (var i = 0; i < wordMatches.length; i++) {
+          final m = wordMatches[i];
+          final start = _toDuration(m.group(1)!, m.group(2)!, m.group(3));
+          final segEnd = (i + 1 < wordMatches.length)
+              ? wordMatches[i + 1].start
+              : body.length;
+          final seg = body.substring(m.end, segEnd);
+          if (seg.trim().isNotEmpty) {
+            words.add(LyricWord(start: start, text: seg));
+          }
+        }
+        plainText = body.replaceAll(_wordTagRe, '').trim();
+      }
+
+      for (final m in matches) {
+        final ts = _toDuration(m.group(1)!, m.group(2)!, m.group(3));
+        lines.add(LyricLine(
+          start: ts,
+          text: plainText.isEmpty ? '• • •' : plainText,
+          words: words,
+        ));
+      }
+    }
+
+    lines.sort((a, b) => a.start.compareTo(b.start));
+    return lines;
+  }
+
+  static List<LyricLine> parseSrt(String raw) {
+    final lines = <LyricLine>[];
+    final blocks = raw.trim().split(RegExp(r'\r?\n\r?\n'));
+
+    for (final block in blocks) {
+      final parts = block.split(RegExp(r'\r?\n'));
+      final timeIdx = parts.indexWhere((l) => _srtTimeRe.hasMatch(l));
+      if (timeIdx == -1 || timeIdx + 1 >= parts.length) continue;
+
+      final m = _srtTimeRe.firstMatch(parts[timeIdx])!;
+      final start = Duration(
+        hours: int.parse(m.group(1)!),
+        minutes: int.parse(m.group(2)!),
+        seconds: int.parse(m.group(3)!),
+        milliseconds: int.parse(m.group(4)!),
+      );
+      final text = parts
+          .sublist(timeIdx + 1)
+          .join(' ')
+          .replaceAll(RegExp(r'<[^>]*>'), '')
+          .trim();
+      if (text.isNotEmpty) {
+        lines.add(LyricLine(start: start, text: text));
+      }
+    }
+    lines.sort((a, b) => a.start.compareTo(b.start));
+    return lines;
+  }
+
+  static List<LyricLine> parsePlain(String raw) {
+    final out = <LyricLine>[];
+    for (final line in raw.split(RegExp(r'\r?\n'))) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty) {
+        out.add(LyricLine(start: Duration.zero, text: trimmed));
+      }
+    }
+    return out;
+  }
+
+  static Future<LyricsResult> fetchAndCacheLrclib({
+    required String mediaPath,
+    required String rawTitle,
+    Duration? duration,
+    bool forceRetry = false,
+    bool writeMissMarker = true,
+  }) async {
+    final dir = await _getCacheDir();
+    final hash = _hashPath(mediaPath);
+    final missFile = File(p.join(dir.path, '$hash.miss'));
+
+    if (!forceRetry && missFile.existsSync()) {
+      return const LyricsResult();
+    }
+
+    final parsed = MediaNameCleaner.parse(rawTitle);
+    if (parsed.searchQuery.length < 2) return const LyricsResult();
+
+    final attempts = <StrMap>[
+      if (parsed.artist != null)
+        {'track_name': parsed.title, 'artist_name': parsed.artist!},
+      {'q': parsed.searchQuery},
+      if (parsed.title != parsed.searchQuery) {'q': parsed.title},
+    ];
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
+    try {
+      final targetSec = duration?.inSeconds ?? 0;
+      Map<String, dynamic>? bestSynced;
+      Map<String, dynamic>? bestPlain;
+
+      for (final params in attempts) {
+        final uri = Uri.https('lrclib.net', '/api/search', params);
+        final req = await client.getUrl(uri);
+        req.headers.set('User-Agent', 'Yoin/0.9.0 (https://github.com/yoin-player)');
+        final res = await req.close().timeout(const Duration(seconds: 7));
+        if (res.statusCode != 200) continue;
+
+        final body = await res.transform(utf8.decoder).join();
+        final decoded = jsonDecode(body);
+        if (decoded is! List || decoded.isEmpty) continue;
+
+        for (final item in decoded) {
+          if (item is! Map<String, dynamic>) continue;
+          final synced = (item['syncedLyrics'] as String?)?.trim() ?? '';
+          final plain = (item['plainLyrics'] as String?)?.trim() ?? '';
+
+          if (synced.isNotEmpty) {
+            if (bestSynced == null) {
+              bestSynced = item;
+            } else if (targetSec > 0) {
+              final dNew = (((item['duration'] as num?)?.toInt() ?? 0) - targetSec).abs();
+              final dOld = (((bestSynced['duration'] as num?)?.toInt() ?? 0) - targetSec).abs();
+              if (dNew < dOld) bestSynced = item;
+            }
+          } else if (plain.isNotEmpty && bestPlain == null) {
+            bestPlain = item;
+          }
+        }
+        if (bestSynced != null) break;
+      }
+
+      final syncedLrc = (bestSynced?['syncedLyrics'] as String?)?.trim();
+      if (syncedLrc != null && syncedLrc.isNotEmpty) {
+        if (missFile.existsSync()) {
+          try {
+            missFile.deleteSync();
+          } catch (_) {}
+        }
+        if (!mediaPath.startsWith('yoin_stream://')) {
+          try {
+            await File(p.setExtension(mediaPath, '.lrc')).writeAsString(syncedLrc);
+          } catch (_) {}
+        }
+        try {
+          await File(p.join(dir.path, '$hash.lrc')).writeAsString(syncedLrc);
+        } catch (_) {}
+        return LyricsResult(lines: parseLrc(syncedLrc), isSynced: true);
+      }
+
+      final plainLyrics = (bestPlain?['plainLyrics'] as String?)?.trim();
+      if (plainLyrics != null && plainLyrics.isNotEmpty) {
+        if (missFile.existsSync()) {
+          try {
+            missFile.deleteSync();
+          } catch (_) {}
+        }
+        try {
+          await File(p.join(dir.path, '$hash.txt')).writeAsString(plainLyrics);
+        } catch (_) {}
+        return LyricsResult(lines: parsePlain(plainLyrics), isSynced: false);
+      }
+
+      if (writeMissMarker) {
+        try {
+          await missFile.writeAsString('0');
+        } catch (_) {}
+      }
+      return const LyricsResult();
+    } catch (_) {
+      return const LyricsResult();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<LyricsResult> saveCustomLrc({
+    required String mediaPath,
+    required bool isStream,
+    required List<LyricLine> lines,
+  }) async {
+    final buf = StringBuffer();
+    for (final l in lines) {
+      final mins = l.start.inMinutes.toString().padLeft(2, '0');
+      final secs = l.start.inSeconds.remainder(60).toString().padLeft(2, '0');
+      final cs = (l.start.inMilliseconds.remainder(1000) ~/ 10)
+          .toString()
+          .padLeft(2, '0');
+      buf.writeln('[$mins:$secs.$cs] ${l.text}');
+    }
+    final raw = buf.toString();
+
+    if (!isStream) {
+      try {
+        await File(p.setExtension(mediaPath, '.lrc')).writeAsString(raw);
+      } catch (_) {}
+    }
+    try {
+      final dir = await _getCacheDir();
+      final hash = _hashPath(mediaPath);
+      final missFile = File(p.join(dir.path, '$hash.miss'));
+      if (missFile.existsSync()) missFile.deleteSync();
+      await File(p.join(dir.path, '$hash.lrc')).writeAsString(raw);
+    } catch (_) {}
+
+    return LyricsResult(lines: parseLrc(raw), isSynced: true);
+  }
+
+  static int activeIndexFor(List<LyricLine> lines, Duration pos) {
+    if (lines.isEmpty) return -1;
+    var active = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (pos >= lines[i].start) {
+        active = i;
+      } else {
+        break;
+      }
+    }
+    return active;
+  }
+
+  static Duration _toDuration(String mStr, String sStr, String? fracStr) {
+    final mins = int.tryParse(mStr) ?? 0;
+    final secs = int.tryParse(sStr) ?? 0;
+    var ms = 0;
+    if (fracStr != null) {
+      ms = int.tryParse(fracStr.padRight(3, '0').substring(0, 3)) ?? 0;
+    }
+    return Duration(minutes: mins, seconds: secs, milliseconds: ms);
+  }
+}

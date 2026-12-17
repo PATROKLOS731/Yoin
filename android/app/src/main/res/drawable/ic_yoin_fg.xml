@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer subtle resonance arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30,42 A26,26 0 0,1 78,42"
+        android:strokeWidth="2.8"
+        android:strokeColor="#55FFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Bold geometric Y mark -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,36 L54,56 L72,36"
+        android:strokeWidth="7.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,56 L54,75"
+        android:strokeWidth="7.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Signature Hi-Fi signal-orange core dot -->
+    <path
+        android:fillColor="#FFFF5500"
+        android:pathData="M54,32 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+</vector>
