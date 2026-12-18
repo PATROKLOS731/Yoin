@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../widgets/yoin_skin_studio.dart';
+import 'yoin_theme.dart';
 import 'yoin_visual_settings.dart';
 
 class AppearanceSheet extends ConsumerWidget {
@@ -12,6 +14,32 @@ class AppearanceSheet extends ConsumerWidget {
     final visual = ref.watch(yoinVisualSettingsProvider);
     final notifier = ref.read(yoinVisualSettingsProvider.notifier);
 
+    final isMonoFont = visual.isHifi || visual.isMonolith || visual.isCyber;
+    final fontFam = visual.isWarm ? 'serif' : (isMonoFont ? 'monospace' : null);
+    final topRadius = visual.isMonolith ? 0.0 : (visual.isCyber ? 6.0 : 26.0);
+    final sheetBg = visual.isEditorial
+        ? const Color(0xFF0C0F1A)
+        : yoinSkinBaseBg(visual);
+    final borderCol = switch (visual.skin) {
+      YoinSkin.monolith => Colors.white,
+      YoinSkin.cyber => YoinTheme.cyberCyan,
+      YoinSkin.warm => YoinTheme.warmBrass.withValues(alpha: 0.72),
+      YoinSkin.hifi => YoinTheme.hifiOrange.withValues(alpha: 0.55),
+      YoinSkin.editorial => Colors.white.withValues(alpha: 0.18),
+    };
+    final skinSummary = switch (visual.skin) {
+      YoinSkin.hifi =>
+        'Brushed studio rack chassis, corner hardware & 3-zone LED meter',
+      YoinSkin.editorial =>
+        'Frosted liquid glass capsules, full-bleed art & fluid aurora motion',
+      YoinSkin.monolith =>
+        'Pure #000000 OLED, 1px Swiss wireframes & inverted active ledger',
+      YoinSkin.cyber =>
+        'Beveled cut-corner HUD cartridges, CRT scanlines & neon spectrum',
+      YoinSkin.warm =>
+        '1970s walnut lounge, brass LP sleeves, serif type & spinning vinyl',
+    };
+
     return Container(
       padding: EdgeInsets.fromLTRB(
         20,
@@ -20,13 +48,9 @@ class AppearanceSheet extends ConsumerWidget {
         MediaQuery.paddingOf(context).bottom + 24,
       ),
       decoration: BoxDecoration(
-        color: visual.isMonolith ? Colors.black : const Color(0xFF0C0F1A),
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(visual.isMonolith ? 0 : 26),
-        ),
-        border: Border(
-          top: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
-        ),
+        color: sheetBg,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(topRadius)),
+        border: Border(top: BorderSide(color: borderCol, width: 1.3)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -38,8 +62,8 @@ class AppearanceSheet extends ConsumerWidget {
               height: 4,
               margin: const EdgeInsets.only(bottom: 16),
               decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(99),
+                color: borderCol.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(visual.isMonolith ? 0 : 99),
               ),
             ),
           ),
@@ -47,53 +71,36 @@ class AppearanceSheet extends ConsumerWidget {
             children: [
               Icon(Icons.layers_rounded, color: accentColor),
               const SizedBox(width: 10),
-              const Text(
-                'YOIN SKIN ENGINE',
+              Text(
+                visual.isCyber ? '// YOIN SKIN ENGINE' : 'YOIN SKIN ENGINE',
                 style: TextStyle(
+                  fontFamily: fontFam,
                   fontSize: 16,
-                  letterSpacing: 1.4,
+                  letterSpacing: 1.2,
                   fontWeight: FontWeight.w900,
+                  color: visual.isWarm ? YoinTheme.warmCream : Colors.white,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 14),
 
-          // 3 Signature Skins
-          _SkinRow(
-            title: 'HI-FI INSTRUMENT',
-            subtitle: 'Walkman / Teenage Engineering matte hardware + LED FFT',
-            badge: 'HI-FI',
-            selected: visual.isHifi,
-            accent: const Color(0xFFFF5500),
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              notifier.setSkin(YoinSkin.hifi);
-            },
-          ),
-          const SizedBox(height: 8),
-          _SkinRow(
-            title: 'EDITORIAL LUXURY',
-            subtitle: 'Full-bleed art, bold grotesque type, fluid aurora motion',
-            badge: 'LUX',
-            selected: visual.isEditorial,
+          // Live 5-Card Architectural Skin Gallery
+          YoinSkinGalleryPicker(
+            visual: visual,
             accent: accentColor,
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              notifier.setSkin(YoinSkin.editorial);
-            },
+            onSelect: notifier.setSkin,
           ),
-          const SizedBox(height: 8),
-          _SkinRow(
-            title: 'CYBER-MONOLITH',
-            subtitle: 'Pure #000 AMOLED, 1px Swiss grid, brutal live FFT',
-            badge: 'MONO',
-            selected: visual.isMonolith,
-            accent: Colors.white,
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              notifier.setSkin(YoinSkin.monolith);
-            },
+          const SizedBox(height: 10),
+          Text(
+            skinSummary,
+            style: TextStyle(
+              fontFamily: visual.isWarm ? 'serif' : null,
+              fontSize: 11.5,
+              color: visual.isWarm
+                  ? YoinTheme.warmBrass.withValues(alpha: 0.88)
+                  : Colors.white.withValues(alpha: 0.62),
+            ),
           ),
 
           const SizedBox(height: 16),
@@ -140,94 +147,6 @@ class AppearanceSheet extends ConsumerWidget {
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _SkinRow extends StatelessWidget {
-  const _SkinRow({
-    required this.title,
-    required this.subtitle,
-    required this.badge,
-    required this.selected,
-    required this.accent,
-    required this.onTap,
-  });
-
-  final String title;
-  final String subtitle;
-  final String badge;
-  final bool selected;
-  final Color accent;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: selected
-              ? accent.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.04),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected ? accent : Colors.white.withValues(alpha: 0.12),
-            width: selected ? 1.5 : 1.0,
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 48,
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: selected ? accent : Colors.white.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                badge,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontFamily: 'monospace',
-                  fontWeight: FontWeight.w900,
-                  color: selected ? Colors.black : Colors.white70,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 13,
-                      letterSpacing: 0.6,
-                      fontWeight: FontWeight.w900,
-                      color: selected ? accent : Colors.white,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Colors.white.withValues(alpha: 0.58),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (selected)
-              Icon(Icons.check_circle_rounded, color: accent, size: 20),
-          ],
-        ),
       ),
     );
   }

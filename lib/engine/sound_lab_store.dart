@@ -2,6 +2,20 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class EqPreset {
+  const EqPreset({
+    required this.id,
+    required this.label,
+    required this.bands,
+    this.bassBoost = 0.0,
+  });
+
+  final String id;
+  final String label;
+  final List<double> bands;
+  final double bassBoost;
+}
+
 class SoundLabConfig {
   const SoundLabConfig({
     this.bands = defaultBands,
@@ -23,6 +37,45 @@ class SoundLabConfig {
   ];
   static const defaultBands = <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
+  static const eqPresets = <EqPreset>[
+    EqPreset(
+      id: 'flat',
+      label: 'Flat',
+      bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      bassBoost: 0.0,
+    ),
+    EqPreset(
+      id: 'bass',
+      label: 'Bass Boost',
+      bands: [5.5, 4.5, 3.0, 1.0, 0.0, 0.0, 0.5, 1.5, 2.0, 1.5],
+      bassBoost: 4.5,
+    ),
+    EqPreset(
+      id: 'vocal',
+      label: 'Vocal',
+      bands: [-1.5, -1.0, 0.0, 1.5, 3.5, 4.5, 3.5, 2.0, 0.5, 0.0],
+      bassBoost: 0.0,
+    ),
+    EqPreset(
+      id: 'late_night',
+      label: 'Late Night',
+      bands: [2.5, 2.0, 1.0, 0.0, -1.0, -1.5, -1.0, 0.5, 1.5, 1.0],
+      bassBoost: 1.5,
+    ),
+    EqPreset(
+      id: 'punchy',
+      label: 'Punchy',
+      bands: [4.0, 3.5, 1.5, -1.0, -0.5, 1.0, 2.5, 3.5, 4.0, 3.0],
+      bassBoost: 2.5,
+    ),
+    EqPreset(
+      id: 'warm_vinyl',
+      label: 'Warm Vinyl',
+      bands: [2.0, 2.5, 1.5, 1.0, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0],
+      bassBoost: 1.0,
+    ),
+  ];
+
   static const fxLabels = <String, String>{
     'normal': 'Normal',
     'slowed_reverb': 'Slowed + Reverb',
@@ -39,6 +92,29 @@ class SoundLabConfig {
   final bool normalizeLoudness;
   final double speed;
   final double pitchSemitones;
+
+  String? get activePresetId {
+    for (final preset in eqPresets) {
+      if ((bassBoost - preset.bassBoost).abs() > 0.25) continue;
+      if (bands.length != preset.bands.length) continue;
+      var matches = true;
+      for (var i = 0; i < bands.length; i++) {
+        if ((bands[i] - preset.bands[i]).abs() > 0.25) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) return preset.id;
+    }
+    return null;
+  }
+
+  SoundLabConfig applyPreset(EqPreset preset) {
+    return copyWith(
+      bands: List<double>.from(preset.bands),
+      bassBoost: preset.bassBoost,
+    );
+  }
 
   bool get hasSpeedOrPitch =>
       (speed - 1.0).abs() > 0.01 || pitchSemitones.abs() > 0.05;

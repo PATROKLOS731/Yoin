@@ -91,7 +91,23 @@ class AlbumOrderResolver {
     final cleanedFolder = _cleanFolderForSearch(folderName);
     final normFolder = _normalizeTitle(cleanedFolder);
     final manualQ = customQuery?.trim() ?? '';
-    final minNeeded = audioTracks.length <= 2 ? 1 : 2;
+    // Reject mixed multi-artist playlists automatically unless user pasted a manual query/URL
+    if (manualQ.isEmpty && audioTracks.length >= 5 && artistVotes.length >= 4) {
+      final totalVoted = artistVotes.values.fold<int>(0, (a, b) => a + b);
+      final topVotes = artistVotes.values.reduce((a, b) => a > b ? a : b);
+      if (totalVoted > 0 && (topVotes / totalVoted) < 0.45) {
+        return null;
+      }
+    }
+
+    // Require genuine album coverage (>= 55% of tracks, min 3 for 3+ track folders)
+    final isDirectLink =
+        manualQ.contains('music.apple.com') || manualQ.contains('spotify.com/album/');
+    final minNeeded = isDirectLink
+        ? (audioTracks.length <= 2 ? 1 : 2)
+        : (audioTracks.length <= 2
+            ? audioTracks.length
+            : (audioTracks.length * 0.55).ceil().clamp(3, audioTracks.length));
 
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 9);
     try {
@@ -615,7 +631,7 @@ class AlbumOrderResolver {
       for (var i = 0; i < album.tracks.length; i++) {
         final off = album.tracks[i];
         final sim = _similarity(ln, off.normTitle);
-        if (sim >= 0.56) {
+        if (sim >= 0.68) {
           pairs.add((path: local.path, offIdx: i, code: off.code, sim: sim));
         }
       }

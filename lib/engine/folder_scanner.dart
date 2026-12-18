@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:isolate';
 import 'package:path/path.dart' as p;
+import 'embedded_tag_reader.dart';
+import 'media_name_cleaner.dart';
 
 typedef JsonMap = Map<String, dynamic>;
 
@@ -180,14 +182,29 @@ class FolderScanner {
           ? lrcCandidate
           : (File(srtCandidate).existsSync() ? srtCandidate : null);
 
+      final rawBase = p.basenameWithoutExtension(file.path);
+      var trackTitle = rawBase;
+      String? embeddedArtist;
+      if (isAudio) {
+        final tags = EmbeddedTagReader.readSync(file.path);
+        embeddedArtist = tags.bestArtist;
+        if (embeddedArtist != null) {
+          final clean = (tags.title != null && tags.title!.isNotEmpty)
+              ? MediaNameCleaner.parse(tags.title!).title
+              : MediaNameCleaner.parse(rawBase).title;
+          if (clean.isNotEmpty) trackTitle = clean;
+        }
+      }
+
       tracks.add(YoinTrack(
         path: file.path,
-        title: p.basenameWithoutExtension(file.path),
+        title: trackTitle,
         extension: ext.replaceFirst('.', '').toUpperCase(),
         isVideo: isVideo,
         folderPath: dir.path,
         lrcPath: sidecar,
         coverPath: coverPath,
+        artistOverride: embeddedArtist,
       ));
     }
 
@@ -217,6 +234,146 @@ class FolderScanner {
           subfolders
               .map((f) => f.coverImagePath)
               .firstWhere((c) => c != null, orElse: () => null),
+    );
+  }
+
+  /// Builds a single YoinTrack (with embedded tags & sidecar lyrics) for a newly added file.
+  static YoinTrack? buildTrackForFile(String filePath) {
+    final file = File(filePath);
+    if (!file.existsSync()) return null;
+    final ext = p.extension(file.path).toLowerCase();
+    final isAudio = _audioExts.contains(ext);
+    final isVideo = _videoExts.contains(ext);
+    if (!isAudio && !isVideo) return null;
+
+    final dirPath = p.dirname(file.path);
+    String? folderCover;
+    try {
+      for (final name in _coverNames) {
+        final cand = File(p.join(dirPath, name));
+        if (cand.existsSync()) {
+          folderCover = cand.path;
+          break;
+        }
+      }
+    } catch (_) {}
+
+    final lrcCandidate = p.setExtension(file.path, '.lrc');
+    final srtCandidate = p.setExtension(file.path, '.srt');
+    final sidecar = File(lrcCandidate).existsSync()
+        ? lrcCandidate
+        : (File(srtCandidate).existsSync() ? srtCandidate : null);
+
+    final rawBase = p.basenameWithoutExtension(file.path);
+    var trackTitle = rawBase;
+    String? embeddedArtist;
+    if (isAudio) {
+      final tags = EmbeddedTagReader.readSync(file.path);
+      embeddedArtist = tags.bestArtist;
+      if (embeddedArtist != null) {
+        final clean = (tags.title != null && tags.title!.isNotEmpty)
+            ? MediaNameCleaner.parse(tags.title!).title
+            : MediaNameCleaner.parse(rawBase).title;
+        if (clean.isNotEmpty) trackTitle = clean;
+      }
+    }
+
+    return YoinTrack(
+      path: file.path,
+      title: trackTitle,
+      extension: ext.replaceFirst('.', '').toUpperCase(),
+      isVideo: isVideo,
+      folderPath: dirPath,
+      lrcPath: sidecar,
+      coverPath: folderCover,
+      artistOverride: embeddedArtist,
+    );
+  }
+
+  /// Splices a newly downloaded or added audio file directly into the cached YoinFolder tree
+  /// without re-scanning storage. Returns null if the file is outside [root.path].
+  static YoinFolder? insertTrackIntoTree(YoinFolder root, String filePath) {
+    final track = buildTrackForFile(filePath);
+    if (track == null) return null;
+
+    final normRoot = p.normalize(root.path);
+    final normDir = p.normalize(track.folderPath);
+
+    if (normDir != normRoot && !p.isWithin(normRoot, normDir)) {
+      return null;
+    }
+
+    final rel = normDir == normRoot ? '' : p.relative(normDir, from: normRoot);
+    final segments = rel.isEmpty
+        ? const <String>[]
+        : p.split(rel).where((s) => s.isNotEmpty && s != '.').toList();
+
+    return _insertAlongPath(root, segments, 0, track);
+  }
+
+  static YoinFolder _insertAlongPath(
+    YoinFolder node,
+    List<String> segments,
+    int depth,
+    YoinTrack track,
+  ) {
+    if (depth >= segments.length) {
+      final nextTracks = [
+        for (final t in node.tracks)
+          if (t.path != track.path) t,
+        track,
+      ]..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+
+      final total = nextTracks.length +
+          node.subfolders.fold<int>(0, (sum, f) => sum + f.totalTracks);
+
+      return YoinFolder(
+        name: node.name,
+        path: node.path,
+        subfolders: node.subfolders,
+        tracks: nextTracks,
+        totalTracks: total,
+        coverImagePath: node.coverImagePath ?? track.coverPath,
+      );
+    }
+
+    final seg = segments[depth];
+    final nextPath = p.join(node.path, seg);
+    final nextSubs = List<YoinFolder>.from(node.subfolders);
+    final existingIdx = nextSubs.indexWhere(
+      (f) => p.normalize(f.path) == p.normalize(nextPath),
+    );
+
+    final child = existingIdx >= 0
+        ? nextSubs[existingIdx]
+        : YoinFolder(
+            name: seg,
+            path: nextPath,
+            subfolders: const [],
+            tracks: const [],
+            totalTracks: 0,
+          );
+
+    final updatedChild = _insertAlongPath(child, segments, depth + 1, track);
+    if (existingIdx >= 0) {
+      nextSubs[existingIdx] = updatedChild;
+    } else {
+      nextSubs.add(updatedChild);
+      nextSubs.sort(
+        (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+      );
+    }
+
+    final total = node.tracks.length +
+        nextSubs.fold<int>(0, (sum, f) => sum + f.totalTracks);
+
+    return YoinFolder(
+      name: node.name,
+      path: node.path,
+      subfolders: nextSubs,
+      tracks: node.tracks,
+      totalTracks: total,
+      coverImagePath: node.coverImagePath ?? updatedChild.coverImagePath,
     );
   }
 }

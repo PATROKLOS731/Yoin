@@ -2,35 +2,51 @@ import 'package:material_ui/material_ui.dart';
 import 'yoin_visual_settings.dart';
 
 class YoinTheme {
-  static const obsidian = Color(0xFF06070E);
+  static const obsidian = Color(0xFF070914);
   static const amoled = Color(0xFF000000);
-  static const hifiSurface = Color(0xFF14161C);
-  static const hifiBg = Color(0xFF0E0F13);
+  static const hifiSurface = Color(0xFF232731);
+  static const hifiBg = Color(0xFF1A1D24);
   static const hifiOrange = Color(0xFFFF5500);
+  static const monoRed = Color(0xFFD71921);
+  static const cyberBg = Color(0xFF04070E);
+  static const cyberCyan = Color(0xFF00F5D4);
+  static const cyberMagenta = Color(0xFFFF2A85);
+  static const warmBg = Color(0xFF140F0B);
+  static const warmSurface = Color(0xFF241B14);
+  static const warmBrass = Color(0xFFE6A23C);
+  static const warmCream = Color(0xFFF4E8D4);
   static const dockBg = Color(0xF50B0E1A);
 
   static Color accentFrom(List<Color> palette) {
     final base = palette.length > 1 ? palette[1] : const Color(0xFF22D3EE);
     final hsl = HSLColor.fromColor(base);
     if (hsl.saturation < 0.22) {
-      return const Color(0xFFE2E8F0);
+      return const Color(0xFF7DD3FC);
     }
     return hsl
-        .withSaturation(hsl.saturation.clamp(0.58, 0.94))
-        .withLightness(hsl.lightness.clamp(0.60, 0.78))
+        .withSaturation(hsl.saturation.clamp(0.64, 0.96))
+        .withLightness(hsl.lightness.clamp(0.58, 0.76))
         .toColor();
   }
 
   static Color skinAccent(YoinVisualSettings visual, List<Color> palette) {
-    if (visual.isHifi) return hifiOrange;
-    if (visual.isMonolith) return Colors.white;
-    return accentFrom(palette);
+    return switch (visual.skin) {
+      YoinSkin.hifi => hifiOrange,
+      YoinSkin.monolith => Colors.white,
+      YoinSkin.cyber => cyberCyan,
+      YoinSkin.warm => warmBrass,
+      YoinSkin.editorial => accentFrom(palette),
+    };
   }
 
   static double controlRadius(YoinVisualSettings visual) {
-    if (visual.isMonolith) return 0.0;
-    if (visual.isHifi) return 6.0;
-    return 18.0;
+    return switch (visual.skin) {
+      YoinSkin.monolith => 0.0,
+      YoinSkin.cyber => 3.0,
+      YoinSkin.hifi => 6.0,
+      YoinSkin.warm => 12.0,
+      YoinSkin.editorial => 22.0,
+    };
   }
 
   static BoxDecoration skinCard(
@@ -42,36 +58,105 @@ class YoinTheme {
     double? radiusOverride,
   }) {
     final r = radiusOverride ?? visual.cardRadius;
-    if (visual.isMonolith) {
-      return BoxDecoration(
-        borderRadius: BorderRadius.circular(0),
-        color: Colors.black,
-        border: Border.all(
-          color: borderColor ?? Colors.white.withValues(alpha: 0.24),
-          width: 1,
-        ),
-      );
+    switch (visual.skin) {
+      case YoinSkin.monolith:
+        return BoxDecoration(
+          color: tint ?? Colors.black,
+          borderRadius: BorderRadius.zero,
+          border: Border.all(
+            color: borderColor ?? Colors.white.withValues(alpha: 0.45),
+            width: 1.0,
+          ),
+        );
+      case YoinSkin.cyber:
+        return BoxDecoration(
+          color: tint ?? const Color(0xFF091021),
+          borderRadius: BorderRadius.circular(r),
+          border: Border.all(
+            color: borderColor ?? cyberCyan.withValues(alpha: 0.42),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: cyberMagenta.withValues(alpha: 0.14),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        );
+      case YoinSkin.warm:
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(r),
+          gradient: tint != null
+              ? null
+              : const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF2B2018), Color(0xFF1A130E)],
+                ),
+          color: tint,
+          border: Border.all(
+            color: borderColor ?? warmBrass.withValues(alpha: 0.34),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.45),
+              blurRadius: 14,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        );
+      case YoinSkin.hifi:
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(r),
+          gradient: tint != null
+              ? null
+              : const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xFF2D3341), Color(0xFF1B1F29)],
+                ),
+          color: tint,
+          border: Border.all(
+            color: borderColor ?? Colors.white.withValues(alpha: 0.18),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.50),
+              blurRadius: 12,
+              offset: const Offset(0, 5),
+            ),
+          ],
+        );
+      case YoinSkin.editorial:
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(r),
+          gradient: tint != null
+              ? null
+              : LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.16),
+                    Colors.white.withValues(alpha: 0.04),
+                  ],
+                ),
+          color: tint,
+          border: Border.all(
+            color: borderColor ?? Colors.white.withValues(alpha: 0.22),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.32),
+              blurRadius: 24,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        );
     }
-    if (visual.isHifi) {
-      return BoxDecoration(
-        borderRadius: BorderRadius.circular(r),
-        color: tint != null
-            ? Color.lerp(hifiSurface, tint, 0.14)
-            : hifiSurface,
-        border: Border.all(
-          color: borderColor ?? Colors.white.withValues(alpha: 0.14),
-          width: 1,
-        ),
-      );
-    }
-    return glassCard(
-      radius: r,
-      tint: tint,
-      borderColor: borderColor,
-      elevated: elevated,
-      solid: solid,
-      amoled: visual.isAmoled,
-    );
   }
 
   static BoxDecoration glassCard({
@@ -85,43 +170,34 @@ class YoinTheme {
     if (amoled) {
       return BoxDecoration(
         borderRadius: BorderRadius.circular(radius),
-        color: solid ? const Color(0xFF06070A) : const Color(0xFF0A0B10),
+        color: solid ? Colors.black : const Color(0xFF060608),
         border: Border.all(
-          color: borderColor ?? Colors.white.withValues(alpha: 0.14),
+          color: borderColor ?? Colors.white.withValues(alpha: 0.28),
           width: 1,
         ),
-        boxShadow: elevated
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.85),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
-              ]
-            : null,
       );
     }
 
-    final topAlpha = solid ? 0.94 : 0.72;
-    final botAlpha = solid ? 0.97 : 0.84;
+    final topAlpha = solid ? 0.92 : 0.64;
+    final botAlpha = solid ? 0.96 : 0.78;
     return BoxDecoration(
       borderRadius: BorderRadius.circular(radius),
       gradient: LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          (tint ?? const Color(0xFF171C30)).withValues(alpha: topAlpha),
-          const Color(0xFF090C16).withValues(alpha: botAlpha),
+          (tint ?? const Color(0xFF1C233B)).withValues(alpha: topAlpha),
+          const Color(0xFF0B0F1E).withValues(alpha: botAlpha),
         ],
       ),
       border: Border.all(
-        color: borderColor ?? Colors.white.withValues(alpha: 0.13),
+        color: borderColor ?? Colors.white.withValues(alpha: 0.17),
         width: 1,
       ),
       boxShadow: elevated
           ? [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.56),
+                color: Colors.black.withValues(alpha: 0.50),
                 blurRadius: 24,
                 offset: const Offset(0, 10),
               ),

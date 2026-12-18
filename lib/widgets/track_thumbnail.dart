@@ -48,7 +48,7 @@ class _TrackThumbnailState extends State<TrackThumbnail> {
   }
 
   void _onCacheUpdated() {
-    if (_bytes == null) _load();
+    _load();
   }
 
   Future<void> _load() async {
@@ -60,7 +60,7 @@ class _TrackThumbnailState extends State<TrackThumbnail> {
       autoFetchOnline: !widget.track.isVideo,
     );
     if (!mounted || _loadedPath != path) return;
-    if (data != null && _bytes != data) {
+    if (!identical(_bytes, data)) {
       setState(() => _bytes = data);
     }
   }
@@ -91,7 +91,9 @@ class _TrackThumbnailState extends State<TrackThumbnail> {
             child: _bytes != null
                 ? Image.memory(
                     _bytes!,
-                    key: ValueKey('${widget.track.path}_img'),
+                    key: ValueKey(
+                      '${widget.track.path}_img_${_bytes!.length}_${identityHashCode(_bytes)}',
+                    ),
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
                     cacheWidth: (widget.size * 2.5).round(),

@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -18,6 +22,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.WindowManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -29,6 +34,7 @@ import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 class MainActivity : AudioServiceActivity() {
     private val bgExecutor = Executors.newFixedThreadPool(3)
@@ -38,6 +44,9 @@ class MainActivity : AudioServiceActivity() {
     private var focusChannel: MethodChannel? = null
     private var focusRequestObj: Any? = null
     private var noisyReceiverRegistered = false
+
+    private var sensorManager: SensorManager? = null
+    private var shakeListener: SensorEventListener? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -115,6 +124,66 @@ class MainActivity : AudioServiceActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun startShakeDetector(sensitivity: String, events: EventChannel.EventSink?) {
+        stopShakeDetector()
+        if (events == null) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sensorManager = sm
+
+        val threshold = when (sensitivity) {
+            "low" -> 3.25f
+            "high" -> 2.15f
+            else -> 2.65f
+        }
+        val strongSpike = threshold + 0.75f
+
+        var lastPeakMs = 0L
+        var lastEmitMs = 0L
+
+        val listener = object : SensorEventListener {
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+            override fun onSensorChanged(event: SensorEvent?) {
+                val vals = event?.values ?: return
+                if (vals.size < 3) return
+                val gx = vals[0] / SensorManager.GRAVITY_EARTH
+                val gy = vals[1] / SensorManager.GRAVITY_EARTH
+                val gz = vals[2] / SensorManager.GRAVITY_EARTH
+                val gForce = sqrt(gx * gx + gy * gy + gz * gz)
+
+                if (gForce < threshold) return
+
+                val now = System.currentTimeMillis()
+                if (now - lastEmitMs < 1200L) return
+
+                val deltaPeak = now - lastPeakMs
+                val isDoublePulse = deltaPeak in 70L..420L
+                val isHardFlick = gForce >= strongSpike
+                lastPeakMs = now
+
+                if (isDoublePulse || isHardFlick) {
+                    lastEmitMs = now
+                    mainHandler.post {
+                        try {
+                            events.success(true)
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+        }
+
+        shakeListener = listener
+        sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    private fun stopShakeDetector() {
+        try {
+            shakeListener?.let { sensorManager?.unregisterListener(it) }
+        } catch (_: Throwable) {}
+        shakeListener = null
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerNoisyReceiver()
@@ -132,7 +201,7 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-        // 2. Native Home Screen Widget Channel
+        // 2. Native Home Screen Widget Channel (3-Skin + Favorite)
         val widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/widget")
         YoinWidgetBridge.setListener { action ->
             mainHandler.post {
@@ -195,7 +264,20 @@ class MainActivity : AudioServiceActivity() {
                 }
             })
 
-        // 4. Native Media Thumbnail Extractor
+        // 4. Native Accelerometer Shake-to-Skip Stream
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/shake")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    val sens = (arguments as? String) ?: "medium"
+                    startShakeDetector(sens, events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopShakeDetector()
+                }
+            })
+
+        // 5. Native Media Thumbnail Extractor
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/media_thumb")
             .setMethodCallHandler { call, result ->
                 if (call.method == "extract") {
@@ -215,7 +297,7 @@ class MainActivity : AudioServiceActivity() {
                 }
             }
 
-        // 5. System UI & Gallery Export Channel
+        // 6. System UI, Keep-Screen-On & Gallery Export Channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/system_ui")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -228,6 +310,15 @@ class MainActivity : AudioServiceActivity() {
                         val lp = window.attributes
                         lp.screenBrightness = v
                         window.attributes = lp
+                        result.success(null)
+                    }
+                    "setKeepScreenOn" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        if (on) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
                         result.success(null)
                     }
                     "getVolume" -> {
@@ -318,6 +409,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onDestroy() {
         stopFftVisualizer()
+        stopShakeDetector()
         abandonNativeAudioFocus()
         if (noisyReceiverRegistered) {
             try {

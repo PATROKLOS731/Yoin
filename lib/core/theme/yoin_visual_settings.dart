@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum YoinSkin { hifi, editorial, monolith }
+enum YoinSkin { hifi, editorial, monolith, cyber, warm }
 
 enum YoinBackdropTheme { aurora, amoled }
 
@@ -22,28 +22,38 @@ class YoinVisualSettings {
   final bool ringVisualizerEnabled;
 
   bool get isAmoled =>
-      skin == YoinSkin.monolith || theme == YoinBackdropTheme.amoled;
+      skin == YoinSkin.monolith ||
+      skin == YoinSkin.cyber ||
+      theme == YoinBackdropTheme.amoled;
   bool get isVinyl => artStyle == YoinArtStyle.vinyl;
   bool get isHifi => skin == YoinSkin.hifi;
   bool get isEditorial => skin == YoinSkin.editorial;
   bool get isMonolith => skin == YoinSkin.monolith;
+  bool get isCyber => skin == YoinSkin.cyber;
+  bool get isWarm => skin == YoinSkin.warm;
 
   String get skinShortLabel => switch (skin) {
         YoinSkin.hifi => 'HI-FI',
         YoinSkin.editorial => 'LUX',
         YoinSkin.monolith => 'MONO',
+        YoinSkin.cyber => 'CYBER',
+        YoinSkin.warm => 'WARM',
       };
 
   String get skinFullName => switch (skin) {
-        YoinSkin.hifi => 'Hi-Fi Instrument',
-        YoinSkin.editorial => 'Editorial Luxury',
-        YoinSkin.monolith => 'Cyber-Monolith',
+        YoinSkin.hifi => 'Hi-Fi Studio Rack',
+        YoinSkin.editorial => 'Liquid Aurora Lux',
+        YoinSkin.monolith => 'Brutalist OLED Mono',
+        YoinSkin.cyber => 'Neon Cyberdeck',
+        YoinSkin.warm => 'Vintage Walnut Vinyl',
       };
 
   double get cardRadius => switch (skin) {
         YoinSkin.hifi => 8.0,
         YoinSkin.editorial => 24.0,
         YoinSkin.monolith => 0.0,
+        YoinSkin.cyber => 4.0,
+        YoinSkin.warm => 14.0,
       };
 
   YoinVisualSettings copyWith({
@@ -84,6 +94,8 @@ class YoinVisualSettingsNotifier extends Notifier<YoinVisualSettings> {
       final parsedSkin = switch (skinName) {
         'editorial' => YoinSkin.editorial,
         'monolith' => YoinSkin.monolith,
+        'cyber' => YoinSkin.cyber,
+        'warm' => YoinSkin.warm,
         _ => YoinSkin.hifi,
       };
       state = YoinVisualSettings(
@@ -104,11 +116,8 @@ class YoinVisualSettingsNotifier extends Notifier<YoinVisualSettings> {
   }
 
   Future<void> cycleSkin() {
-    final next = switch (state.skin) {
-      YoinSkin.hifi => YoinSkin.editorial,
-      YoinSkin.editorial => YoinSkin.monolith,
-      YoinSkin.monolith => YoinSkin.hifi,
-    };
+    const order = YoinSkin.values;
+    final next = order[(order.indexOf(state.skin) + 1) % order.length];
     return setSkin(next);
   }
 

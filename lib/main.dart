@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +8,6 @@ import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart';
 import 'core/shaders/fluid_background.dart';
-import 'core/theme/appearance_sheet.dart';
 import 'core/theme/yoin_theme.dart';
 import 'core/theme/yoin_visual_settings.dart';
 import 'engine/album_order_resolver.dart';
@@ -22,17 +22,23 @@ import 'engine/yoin_audio_handler.dart';
 import 'engine/yoin_db.dart';
 import 'engine/yoin_downloader.dart';
 import 'engine/yoin_player.dart';
-import 'features/audio/sound_lab_sheet.dart';
 import 'features/discover/discover_tab.dart';
 import 'features/library/library_tab.dart';
 import 'features/library/tag_cover_editor_sheet.dart';
 import 'features/lyrics/lyrics_engine.dart';
 import 'features/player/morphing_player_overlay.dart';
 import 'features/search/global_search_screen.dart';
+import 'features/library/vibe_mixer_screen.dart';
+import 'features/library/vibe_tag_sheet.dart';
+import 'features/home/home_screen.dart';
+import 'features/player/drive_mode_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/wifi_drop/wifi_drop_sheet.dart';
 import 'features/wrapped/wrapped_tab.dart';
 import 'widgets/folder_mosaic_art.dart';
+import 'widgets/yoin_dock_chrome.dart';
+import 'widgets/yoin_skin_studio.dart';
+import 'widgets/yoin_ui_kit.dart';
 import 'widgets/live_eq_bars.dart';
 import 'widgets/track_thumbnail.dart';
 
@@ -116,8 +122,6 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   List<String> _customTrackOrder = const [];
   bool _resolvingAlbumOrder = false;
 
-  String? _discoverQuery;
-  int _discoverNonce = 0;
 
   Set<String> _hiddenPaths = {};
   bool _hideNoisy = false;
@@ -130,10 +134,53 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   int _batchDone = 0;
   int _batchTotal = 0;
 
+  void _onOverridesVersionChanged() {
+    unawaited(_loadFilterAndOverrides());
+  }
+
+  Future<void> _onDownloadCompleted(String? savedPath) async {
+    if (_breadcrumbs.isNotEmpty && savedPath != null && savedPath.isNotEmpty) {
+      final currentRoot = _breadcrumbs.first;
+      final currentPath = _breadcrumbs.last.path;
+      final updatedRoot = FolderScanner.insertTrackIntoTree(
+        currentRoot,
+        savedPath,
+      );
+      if (updatedRoot != null) {
+        ref
+            .read(yoinPlayerProvider.notifier)
+            .setLocalLibraryReference(updatedRoot.allTracksRecursive);
+        final trail = _findFolderTrail(updatedRoot, currentPath);
+        if (mounted) {
+          setState(() {
+            if (trail != null && trail.isNotEmpty) {
+              _breadcrumbs
+                ..clear()
+                ..addAll(trail);
+            } else {
+              _setRootWithSmartEntry(updatedRoot);
+            }
+          });
+        }
+        unawaited(YoinDb.saveCachedLibrary(updatedRoot));
+        unawaited(_loadRecentTracks(updatedRoot));
+        return;
+      }
+    }
+    await _initLibrary(silent: true);
+  }
+
   @override
   void initState() {
     super.initState();
+    YoinDb.overridesVersion.addListener(_onOverridesVersionChanged);
     _bootInstantLibrary();
+  }
+
+  @override
+  void dispose() {
+    YoinDb.overridesVersion.removeListener(_onOverridesVersionChanged);
+    super.dispose();
   }
 
   Future<void> _loadFilterAndOverrides() async {
@@ -145,7 +192,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       setState(() {
         _hiddenPaths = hidden;
         _hideNoisy = noisy;
-        _overrides = ov;
+        _overrides = OverrideMap.from(ov);
         _allSavedOrders = orders;
       });
     }
@@ -268,7 +315,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'No online album match found — sorted by filename track numbers.',
+              'Looks like a playlist (not a single album) — kept original covers & singers.',
             ),
           ),
         );
@@ -276,6 +323,24 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     } finally {
       if (mounted) setState(() => _resolvingAlbumOrder = false);
     }
+  }
+
+  Future<void> _clearAlbumOrder(YoinFolder folder) async {
+    await FolderSortStore.clearAlbumOrder(folder.path);
+    if (!mounted) return;
+    final orders = await FolderSortStore.getAllSavedOrders();
+    if (!mounted) return;
+    setState(() {
+      _savedAlbumOrder = null;
+      _allSavedOrders = orders;
+      _sortMode = TrackSortMode.titleAsc;
+    });
+    ref.read(yoinPlayerProvider.notifier).refreshCurrentMetadata();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Cleared album sync — restored original covers & singers.'),
+      ),
+    );
   }
 
   void _openSortSheet(
@@ -430,6 +495,11 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                   ),
                 );
               }),
+                            if (_savedAlbumOrder != null)
+                              TextButton(
+                                onPressed: () { Navigator.pop(ctx); _clearAlbumOrder(folder); },
+                                child: const Text('Clear', style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w800)),
+                              ),
 
               const SizedBox(height: 10),
               ...TrackSortMode.values.map((mode) {
@@ -548,7 +618,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             if (root == null) return;
             final trail = _findFolderTrail(root, target.path);
             setState(() {
-              _tabIndex = 0;
+              _tabIndex = 1;
               if (trail != null) {
                 _breadcrumbs
                   ..clear()
@@ -558,11 +628,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             _loadCurrentFolderProfile();
           },
           onSearchOnline: (query) {
-            setState(() {
-              _discoverQuery = query;
-              _discoverNonce++;
-              _tabIndex = 1;
-            });
+            _openDiscoverPage(root, initialQuery: query);
           },
         ),
         transitionsBuilder: (_, anim, _, child) =>
@@ -571,33 +637,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     );
   }
 
-  void _openToolsMenu(YoinFolder? currentFolder, Color accent) {
-    Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsScreen(
-          currentFolder: currentFolder,
-          onWifiDrop: () {
-            if (currentFolder != null) _openWifiDrop(currentFolder);
-          },
-          onBatchSync: () {
-            if (currentFolder != null) _batchAutoFillFolder(currentFolder);
-          },
-          onAutoOrder: () {
-            if (currentFolder != null) _autoFetchAlbumOrder(currentFolder);
-          },
-          onRescan: () => _initLibrary(silent: false),
-          onDataChanged: () async {
-            await _loadFilterAndOverrides();
-            await _loadCurrentFolderProfile();
-            await ref
-                .read(yoinPlayerProvider.notifier)
-                .refreshCurrentMetadata();
-          },
-        ),
-      ),
-    );
-  }
+  
   void _openTrackActionSheet(
     YoinTrack track,
     TrackOverride? ov,
@@ -623,6 +663,15 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
+              leading: Icon(Icons.sell_rounded, color: accent),
+              title: const Text('Manage #Vibe Tags',
+                  style: TextStyle(fontWeight: FontWeight.w700)),
+              onTap: () {
+                Navigator.pop(ctx);
+                openVibeTagSheet(context, track);
+              },
+            ),
+            ListTile(
                 leading: TrackThumbnail(track: track, size: 46, radius: 12),
                 title: Text(displayTitle,
                     maxLines: 1,
@@ -853,6 +902,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     final cardR = visual.cardRadius;
 
     return CustomScrollView(
+          key: ValueKey(currentFolder.path),
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
@@ -864,10 +914,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
               child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                decoration: YoinTheme.skinCard(
-                  visual,
-                  borderColor: accent.withValues(alpha: 0.45),
-                ),
+                decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                 child: Row(
                   children: [
                     SizedBox(
@@ -890,10 +937,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                       GestureDetector(
                         onTap: () => _cancelBatch = true,
                         child: Text('Stop',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: accent)),
+                            style: yoinSkinTitleStyle(visual: visual, accent: accent, fontSize: 12, active: false)),
                       ),
                   ],
                 ),
@@ -959,10 +1003,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 9, vertical: 5),
-                      decoration: YoinTheme.glassCard(
-                        radius: visual.isMonolith ? 0 : 10,
-                        amoled: visual.isAmoled,
-                      ),
+                      decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                       child: Icon(
                         _folderGridMode
                             ? Icons.view_list_rounded
@@ -980,141 +1021,26 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
         // Folder Hero Banner (Inside Album / Music Folder)
         if (isLeafMusicFolder)
           SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: YoinTheme.skinCard(
-                  visual,
-                  tint: accent.withValues(alpha: 0.14),
-                  borderColor: Colors.white.withValues(
-                      alpha: visual.isMonolith ? 0.28 : 0.14),
-                ),
-                child: Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                          visual.isMonolith ? 0 : (visual.isHifi ? 6 : 18)),
-                      child: SizedBox(
-                        width: 92,
-                        height: 92,
-                        child: FolderMosaicArt(
-                          folder: currentFolder,
-                          accent: accent,
-                          size: 92,
-                          overrideCoverPath: _savedAlbumOrder?.coverPath,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            visual.isMonolith
-                                ? (_savedAlbumOrder?.albumTitle ??
-                                        YoinTheme.cleanFolderLabel(
-                                            currentFolder.name))
-                                    .toUpperCase()
-                                : (_savedAlbumOrder?.albumTitle ??
-                                    YoinTheme.cleanFolderLabel(
-                                        currentFolder.name)),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.w900,
-                              height: 1.15,
-                              letterSpacing: -0.4,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${sortedAll.length} tracks${_savedAlbumOrder != null ? ' • ${_savedAlbumOrder!.artistName.isNotEmpty ? _savedAlbumOrder!.artistName : 'Album Ordered'}' : (_pinnedHybridTracks.isNotEmpty ? ' • ${_pinnedHybridTracks.length} hybrid' : '')}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: (visual.isHifi || visual.isMonolith)
-                                  ? 'monospace'
-                                  : null,
-                              fontSize: 11,
-                              color: Colors.white.withValues(alpha: 0.62),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              GestureDetector(
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  playerNotifier.playTracks(sortedAll);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 7),
-                                  decoration: BoxDecoration(
-                                    color:
-                                        visual.isHifi ? accent : Colors.white,
-                                    borderRadius: BorderRadius.circular(
-                                        visual.isMonolith ? 0 : 99),
-                                  ),
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.play_arrow_rounded,
-                                          size: 16, color: Colors.black),
-                                      SizedBox(width: 3),
-                                      Text('Play',
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w900,
-                                              color: Colors.black)),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              GestureDetector(
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  final shuffled =
-                                      List<YoinTrack>.from(sortedAll)
-                                        ..shuffle();
-                                  playerNotifier.playTracks(shuffled);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 7),
-                                  decoration: YoinTheme.skinCard(
-                                    visual,
-                                    radiusOverride:
-                                        visual.isMonolith ? 0 : 99,
-                                    borderColor: accent.withValues(alpha: 0.45),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.shuffle_rounded,
-                                          size: 14, color: accent),
-                                      const SizedBox(width: 4),
-                                      Text('Shuffle',
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w800,
-                                              color: accent)),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            child: YoinFullBleedFolderHeader(
+              folder: currentFolder,
+              trackCount: tracks.length,
+              visual: visual,
+              accent: accent,
+              coverPath: _savedAlbumOrder?.coverPath,
+              artistSubtitle: _savedAlbumOrder?.artistName,
+              isResolvingOrder: _resolvingAlbumOrder,
+              onAutoOrder: currentFolder.tracks.isNotEmpty
+                  ? () => _autoFetchAlbumOrder(currentFolder)
+                  : null,
+              onPlay: () {
+                HapticFeedback.mediumImpact();
+                playerNotifier.playTracks(tracks);
+              },
+              onShuffle: () {
+                HapticFeedback.mediumImpact();
+                final shuf = List<YoinTrack>.from(tracks)..shuffle();
+                playerNotifier.playTracks(shuf);
+              },
             ),
           ),
 
@@ -1208,16 +1134,13 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                           borderRadius: BorderRadius.circular(
                               visual.isMonolith ? 0 : 99),
                         ),
-                        child: const Row(
+                        child: Row(
                           children: [
                             Icon(Icons.play_arrow_rounded,
                                 size: 17, color: Colors.black),
                             SizedBox(width: 4),
                             Text('Play All',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w900,
-                                    color: Colors.black)),
+                                style: yoinSkinTitleStyle(visual: visual, accent: accent, fontSize: 12, active: false)),
                           ],
                         ),
                       ),
@@ -1234,18 +1157,14 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 13, vertical: 8),
-                        decoration: YoinTheme.skinCard(
-                          visual,
-                          radiusOverride: visual.isMonolith ? 0 : 99,
-                        ),
+                        decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                         child: Row(
                           children: [
                             Icon(Icons.shuffle_rounded,
                                 size: 15, color: accent),
                             const SizedBox(width: 5),
-                            const Text('Shuffle All',
-                                style: TextStyle(
-                                    fontSize: 12, fontWeight: FontWeight.w800)),
+                            Text('Shuffle All',
+                                style: yoinSkinTitleStyle(visual: visual, accent: accent, fontSize: 12, active: false)),
                           ],
                         ),
                       ),
@@ -1263,11 +1182,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 8),
-                        decoration: YoinTheme.skinCard(
-                          visual,
-                          radiusOverride: visual.isMonolith ? 0 : 99,
-                          borderColor: accent.withValues(alpha: 0.55),
-                        ),
+                        decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                         child: Row(
                           children: [
                             Icon(Icons.sort_rounded, size: 15, color: accent),
@@ -1360,21 +1275,14 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 8),
-                        decoration: YoinTheme.skinCard(
-                          visual,
-                          radiusOverride: visual.isMonolith ? 0 : 99,
-                          borderColor: accent.withValues(alpha: 0.5),
-                        ),
+                        decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                         child: Row(
                           children: [
                             Icon(Icons.history_rounded,
                                 size: 15, color: accent),
                             const SizedBox(width: 4),
                             Text('Resume',
-                                style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: accent)),
+                                style: yoinSkinTitleStyle(visual: visual, accent: accent, fontSize: 11.5, active: false)),
                           ],
                         ),
                       ),
@@ -1413,13 +1321,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                             ),
                             child: Text(
                               f.$2,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: _trackFilter == f.$1
-                                    ? accent
-                                    : Colors.white70,
-                              ),
+                              style: yoinSkinTitleStyle(visual: visual, accent: accent, fontSize: 11, active: false),
                             ),
                           ),
                         ),
@@ -1575,8 +1477,14 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                           isActive: isActive,
                           isPlaying: isActive && playerState.isPlaying,
                           dragIndex: idx,
-                          albumCoverPath: !track.isVideo ? _savedAlbumOrder?.coverPath : null,
-                          albumArtist: (!track.isVideo && (_savedAlbumOrder?.artistName.isNotEmpty ?? false)) ? _savedAlbumOrder?.artistName : null,
+                          albumCoverPath: (!track.isVideo && (_savedAlbumOrder?.trackCodes.containsKey(track.path) ?? false))
+                              ? _savedAlbumOrder?.coverPath
+                              : null,
+                          albumArtist: (!track.isVideo &&
+                                  (_savedAlbumOrder?.trackCodes.containsKey(track.path) ?? false) &&
+                                  (_savedAlbumOrder?.artistName.isNotEmpty ?? false))
+                              ? _savedAlbumOrder?.artistName
+                              : null,
                           onTap: () {
                             HapticFeedback.lightImpact();
                             playerNotifier.playTracks(tracks, startIndex: idx);
@@ -1621,8 +1529,14 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                           isActive: isActive,
                           isPlaying: isActive && playerState.isPlaying,
                           trackNumberLabel: trackNumLabel,
-                          albumCoverPath: !track.isVideo ? _savedAlbumOrder?.coverPath : null,
-                          albumArtist: (!track.isVideo && (_savedAlbumOrder?.artistName.isNotEmpty ?? false)) ? _savedAlbumOrder?.artistName : null,
+                          albumCoverPath: (!track.isVideo && (_savedAlbumOrder?.trackCodes.containsKey(track.path) ?? false))
+                              ? _savedAlbumOrder?.coverPath
+                              : null,
+                          albumArtist: (!track.isVideo &&
+                                  (_savedAlbumOrder?.trackCodes.containsKey(track.path) ?? false) &&
+                                  (_savedAlbumOrder?.artistName.isNotEmpty ?? false))
+                              ? _savedAlbumOrder?.artistName
+                              : null,
                           onTap: () {
                             HapticFeedback.lightImpact();
                             playerNotifier.playTracks(tracks, startIndex: idx);
@@ -1649,13 +1563,69 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     );
   }
 
+  void _openDiscoverPage(YoinFolder? rootFolder, {String? initialQuery}) {
+    final visual = ref.read(yoinVisualSettingsProvider);
+    final isMonoFont = visual.isMonolith || visual.isHifi;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          backgroundColor: yoinSkinBaseBg(visual),
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            title: Text(
+              isMonoFont ? 'DISCOVER' : 'Discover',
+              style: TextStyle(
+                fontFamily: isMonoFont ? 'monospace' : null,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          body: DiscoverTab(
+            localTracks: rootFolder?.allTracksRecursive ?? const [],
+            externalQuery: initialQuery,
+            externalQueryNonce: initialQuery != null ? 1 : 0,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openWrappedPage() {
+    final visual = ref.read(yoinVisualSettingsProvider);
+    final isMonoFont = visual.isMonolith || visual.isHifi;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          backgroundColor: yoinSkinBaseBg(visual),
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            title: Text(
+              isMonoFont ? 'WRAPPED' : 'Wrapped',
+              style: TextStyle(
+                fontFamily: isMonoFont ? 'monospace' : null,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          body: const WrappedTab(),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen<int>(
       yoinDownloaderProvider.select((s) => s.completedCounter),
       (prev, next) {
         if (prev != null && next > prev) {
-          _initLibrary(silent: true);
+          final savedPath =
+              ref.read(yoinDownloaderProvider).lastCompletedFilePath;
+          unawaited(_onDownloadCompleted(savedPath));
         }
       },
     );
@@ -1676,11 +1646,11 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             _morphKey.currentState?.collapse();
             return;
           }
-          if (_tabIndex != 0) {
-            setState(() => _tabIndex = 0);
-          } else if (_breadcrumbs.length > 1) {
+          if (_tabIndex == 1 && _breadcrumbs.length > 1) {
             setState(() => _breadcrumbs.removeLast());
             _loadCurrentFolderProfile();
+          } else if (_tabIndex != 0) {
+            setState(() => _tabIndex = 0);
           } else {
             SystemNavigator.pop();
           }
@@ -1714,126 +1684,81 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // ZERO-OVERFLOW Top Bar + 1-Tap 3-Skin Switcher
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 8, 12, 6),
-                    child: Row(
-                      children: [
-                        const Text(
-                          'Yoin',
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.8,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () {
-                            HapticFeedback.mediumImpact();
-                            ref
-                                .read(yoinVisualSettingsProvider.notifier)
-                                .cycleSkin();
-                          },
-                          onLongPress: () => showModalBottomSheet<void>(
-                            context: context,
-                            backgroundColor: Colors.transparent,
-                            builder: (_) =>
-                                AppearanceSheet(accentColor: accent),
-                          ),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(
-                                  visual.isMonolith ? 0 : 6),
-                              border: Border.all(
-                                  color: accent.withValues(alpha: 0.6)),
-                            ),
-                            child: Text(
-                              visual.skinShortLabel,
-                              style: TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 10,
-                                fontWeight: FontWeight.w900,
-                                color: accent,
-                              ),
+                  if (_tabIndex == 1 || _tabIndex == 2) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                      child: Row(
+                        children: [
+                          Text(
+                            visual.isCyber
+                                ? (_tabIndex == 1 ? '// FOLDERS' : '// LIBRARY')
+                                : (visual.isMonolith || visual.isHifi)
+                                    ? (_tabIndex == 1 ? 'FOLDERS' : 'LIBRARY')
+                                    : (_tabIndex == 1 ? 'Folders' : 'Library'),
+                            style: yoinSkinTitleStyle(
+                              visual: visual,
+                              accent: accent,
+                              fontSize: visual.isMonolith ? 20 : 23,
+                              active: false,
                             ),
                           ),
-                        ),
-                        const Spacer(),
-                        GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            _openGlobalSearch(accent, playerNotifier);
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 11, vertical: 7),
-                            decoration: YoinTheme.glassCard(
-                              radius: visual.isMonolith ? 0 : 99,
-                              amoled: visual.isAmoled,
-                              borderColor: Colors.white.withValues(alpha: 0.16),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.search_rounded,
-                                    size: 16, color: accent),
-                                const SizedBox(width: 5),
-                                Text(
-                                  'Search',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white.withValues(alpha: 0.82),
-                                  ),
-                                ),
-                              ],
-                            ),
+                          const Spacer(),
+                          YoinCompactIconBtn(
+                            icon: Icons.search_rounded,
+                            visual: visual,
+                            accent: accent,
+                            onTap: () =>
+                                _openGlobalSearch(accent, playerNotifier),
                           ),
-                        ),
-                        const SizedBox(width: 7),
-                        _TopGlassIcon(
-                          icon: Icons.graphic_eq_rounded,
-                          active: playerState.soundLab.isModified,
-                          accent: accent,
-                          radius: visual.isMonolith ? 0 : 18,
-                          amoled: visual.isAmoled,
-                          onTap: () => showModalBottomSheet<void>(
-                            context: context,
-                            isScrollControlled: true,
-                            backgroundColor: Colors.transparent,
-                            builder: (_) => const SoundLabSheet(),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        _TopGlassIcon(
-                          icon: Icons.tune_rounded,
-                          active: _batchFetching ||
-                              _hiddenPaths.isNotEmpty ||
-                              _hideNoisy,
-                          accent: accent,
-                          radius: visual.isMonolith ? 0 : 18,
-                          amoled: visual.isAmoled,
-                          onTap: () => _openToolsMenu(currentFolder, accent),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-
-                  if (visual.isMonolith)
-                    Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: Colors.white.withValues(alpha: 0.18),
-                    ),
-
+                    if (visual.isMonolith)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: Colors.white.withValues(alpha: 0.24),
+                      ),
+                  ],
                   // Active Tab Content
                   Expanded(
                     child: IndexedStack(
                       index: _tabIndex,
                       children: [
+                        HomeScreen(
+                          folders: rootFolder?.subfolders ?? const [],
+                          allTracks:
+                              rootFolder?.allTracksRecursive ?? const [],
+                          savedOrders: _allSavedOrders,
+                          overrides: _overrides,
+                          onOpenFolder: (folder) {
+                            final trail = rootFolder != null
+                                ? _findFolderTrail(rootFolder, folder.path)
+                                : null;
+                            setState(() {
+                              _tabIndex = 1;
+                              if (trail != null && trail.isNotEmpty) {
+                                _breadcrumbs
+                                  ..clear()
+                                  ..addAll(trail);
+                              }
+                            });
+                            _loadCurrentFolderProfile();
+                          },
+                          onOpenLibrary: () => setState(() => _tabIndex = 2),
+                          onOpenWrapped: _openWrappedPage,
+                          onOpenDiscover: () => _openDiscoverPage(rootFolder),
+                          onOpenSearch: () =>
+                              _openGlobalSearch(accent, playerNotifier),
+                          onOpenDriveMode: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const DriveModeScreen(),
+                            ),
+                          ),
+                          onExpandPlayer: () =>
+                              _morphKey.currentState?.expand(),
+                        ),
                         _buildFoldersTab(
                           currentFolder,
                           playerState,
@@ -1841,14 +1766,28 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                           visual,
                           accent,
                         ),
-                        DiscoverTab(
-                          localTracks:
-                              rootFolder?.allTracksRecursive ?? const [],
-                          externalQuery: _discoverQuery,
-                          externalQueryNonce: _discoverNonce,
-                        ),
-                        const LibraryTab(),
-                        const WrappedTab(),
+                        const VibeLibraryWrapper(child: LibraryTab()),
+                        SettingsScreen(
+                          embedded: true,
+                          currentFolder: currentFolder,
+          onWifiDrop: () {
+            if (currentFolder != null) _openWifiDrop(currentFolder);
+          },
+          onBatchSync: () {
+            if (currentFolder != null) _batchAutoFillFolder(currentFolder);
+          },
+          onAutoOrder: () {
+            if (currentFolder != null) _autoFetchAlbumOrder(currentFolder);
+          },
+          onRescan: () => _initLibrary(silent: false),
+          onDataChanged: () async {
+            await _loadFilterAndOverrides();
+            await _loadCurrentFolderProfile();
+            await ref
+                .read(yoinPlayerProvider.notifier)
+                .refreshCurrentMetadata();
+          },
+        ),
                       ],
                     ),
                   ),
@@ -1856,83 +1795,107 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
               ),
             ),
 
-            // Smooth Bottom Fade Scrim
+            // Smooth Bottom Fade Scrim (Skin-Matched)
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              height:
-                  bottomInset + (playerState.currentTrack != null ? 185 : 96),
+              height: bottomInset +
+                  (playerState.currentTrack != null
+                      ? (visual.isMonolith ? 132 : 172)
+                      : (visual.isMonolith ? 68 : 96)),
               child: IgnorePointer(
-                child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.transparent,
-                        visual.isAmoled
-                            ? const Color(0xCC000000)
-                            : const Color(0xCC060810),
-                        visual.isAmoled
-                            ? Colors.black
-                            : const Color(0xFA060810),
-                      ],
-                      stops: const [0.0, 0.42, 1.0],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-            // Skin-Aware Floating Capsule Navigation Dock
-            Positioned(
-              left: visual.isMonolith ? 0 : 16,
-              right: visual.isMonolith ? 0 : 16,
-              bottom: bottomInset + (visual.isMonolith ? 0 : 10),
-              child: Container(
-                height: 58,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: YoinTheme.glassCard(
-                  radius: visual.isMonolith ? 0 : (visual.isHifi ? 12 : 28),
-                  tint: const Color(0xFF101424),
-                  borderColor: Colors.white.withValues(
-                      alpha: visual.isMonolith ? 0.26 : 0.14),
-                  elevated: !visual.isMonolith,
-                  solid: true,
-                  amoled: visual.isAmoled,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    for (final item in const [
-                      (0, Icons.folder_rounded, 'Folders'),
-                      (1, Icons.travel_explore_rounded, 'Discover'),
-                      (2, Icons.library_music_rounded, 'Library'),
-                      (3, Icons.auto_graph_rounded, 'Wrapped'),
-                    ])
-                      _FloatingDockItem(
-                        icon: item.$2,
-                        label: item.$3,
-                        selected: _tabIndex == item.$1,
-                        accent: accent,
-                        radius: visual.isMonolith ? 0 : 20,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _tabIndex = item.$1);
-                        },
+                child: Builder(
+                  builder: (_) {
+                    final scrimBase = yoinSkinBaseBg(visual);
+                    return Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            scrimBase.withValues(alpha: 0.84),
+                            scrimBase.withValues(alpha: 0.98),
+                          ],
+                          stops: const [0.0, 0.45, 1.0],
+                        ),
                       ),
+                    );
+                  },
+                ),
+              ),
+            ),
+
+            // Skin-Aware Floating Capsule / Flush MONO Console Navigation Dock
+            Positioned(
+            left: visual.isMonolith ? 0 : YoinDockMetrics.horizontalMargin,
+            right: visual.isMonolith ? 0 : YoinDockMetrics.horizontalMargin,
+            bottom: visual.isMonolith
+                ? 0
+                : bottomInset + YoinDockMetrics.bottomMargin,
+            child: YoinUnifiedDockSurface(
+              visual: visual,
+              accent: accent,
+              hasTrack: playerState.currentTrack != null,
+              bottomSafeInset: visual.isMonolith ? bottomInset : 0.0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (playerState.currentTrack != null) ...[
+                    const SizedBox(height: YoinDockMetrics.miniPlayerHeight),
+                    YoinDockProgressHairline(
+                      positionListenable:
+                          ref.read(yoinPlayerProvider.notifier).positionNotifier,
+                      durationListenable:
+                          ref.read(yoinPlayerProvider.notifier).durationNotifier,
+                      visual: visual,
+                      accent: accent,
+                    ),
                   ],
-                ),
+                  YoinCompactNavStrip(
+                    items: const [
+                      YoinDockNavItem(
+                        icon: Icons.home_outlined,
+                        activeIcon: Icons.home_rounded,
+                        label: 'Home',
+                      ),
+                      YoinDockNavItem(
+                        icon: Icons.folder_outlined,
+                        activeIcon: Icons.folder_rounded,
+                        label: 'Folders',
+                      ),
+                      YoinDockNavItem(
+                        icon: Icons.library_music_outlined,
+                        activeIcon: Icons.library_music_rounded,
+                        label: 'Library',
+                      ),
+                      YoinDockNavItem(
+                        icon: Icons.settings_outlined,
+                        activeIcon: Icons.settings_rounded,
+                        label: 'Settings',
+                      ),
+                    ],
+                    currentIndex: _tabIndex,
+                    onSelect: (i) => setState(() => _tabIndex = i),
+                    visual: visual,
+                    accent: accent,
+                  ),
+                ],
               ),
             ),
+          ),
 
-            // True Physics Morphing Mini-to-Full Player (Topmost Layer)
-            MorphingPlayerOverlay(
-              key: _morphKey,
-              bottomDockClearance:
-                  bottomInset + (visual.isMonolith ? 62 : 76),
-            ),
+          // True Physics Morphing Mini-to-Full Player (Topmost Layer)
+          MorphingPlayerOverlay(
+            key: _morphKey,
+            bottomDockClearance: bottomInset +
+                (visual.isMonolith
+                    ? 0.0
+                    : (YoinDockMetrics.bottomMargin + 1.0)) +
+                YoinDockMetrics.navStripHeight +
+                YoinDockMetrics.dividerHeight,
+          ),
           ],
         ),
       ),
@@ -1940,107 +1903,9 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   }
 }
 
-class _TopGlassIcon extends StatelessWidget {
-  const _TopGlassIcon({
-    required this.icon,
-    required this.active,
-    required this.accent,
-    required this.radius,
-    required this.amoled,
-    required this.onTap,
-  });
 
-  final IconData icon;
-  final bool active;
-  final Color accent;
-  final double radius;
-  final bool amoled;
-  final VoidCallback onTap;
 
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: YoinTheme.glassCard(
-          radius: radius,
-          amoled: amoled,
-          borderColor: active
-              ? accent.withValues(alpha: 0.55)
-              : Colors.white.withValues(alpha: 0.14),
-        ),
-        child: Icon(
-          icon,
-          size: 18,
-          color: active ? accent : Colors.white.withValues(alpha: 0.8),
-        ),
-      ),
-    );
-  }
-}
-
-class _FloatingDockItem extends StatelessWidget {
-  const _FloatingDockItem({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.accent,
-    required this.radius,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final Color accent;
-  final double radius;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        padding: EdgeInsets.symmetric(
-          horizontal: selected ? 14 : 12,
-          vertical: 8,
-        ),
-        decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.18) : Colors.transparent,
-          borderRadius: BorderRadius.circular(radius),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 21,
-              color: selected ? accent : Colors.white.withValues(alpha: 0.52),
-            ),
-            if (selected) ...[
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: accent,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _VisualFolderCard extends StatelessWidget {
+class _VisualFolderCard extends ConsumerWidget {
   const _VisualFolderCard({
     required this.folder,
     required this.accent,
@@ -2062,79 +1927,603 @@ class _VisualFolderCard extends StatelessWidget {
   final String? overrideCoverPath;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final visual = ref.watch(yoinVisualSettingsProvider);
+    final isMono = visual.isMonolith;
+    final isHifi = visual.isHifi;
+    final title = YoinTheme.cleanFolderLabel(folder.name);
+
+    // CYBER: Cut-Corner Neon HUD Cartridge — beveled borders, top neon energy bar, magenta telemetry
+    if (visual.isCyber) {
+      const cyberShape = BeveledRectangleBorder(
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(14),
+          bottomRight: Radius.circular(14),
+        ),
+        side: BorderSide(color: YoinTheme.cyberCyan, width: 1.25),
+      );
+      return GestureDetector(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Container(
+          decoration: ShapeDecoration(
+            color: const Color(0xFF070E1F),
+            shape: cyberShape,
+            shadows: [
+              BoxShadow(
+                color: YoinTheme.cyberMagenta.withValues(alpha: 0.24),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: ClipPath(
+            clipper: const ShapeBorderClipper(shape: cyberShape),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  height: 2.5,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [YoinTheme.cyberCyan, YoinTheme.cyberMagenta],
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      FolderMosaicArt(
+                        folder: folder,
+                        accent: YoinTheme.cyberCyan,
+                        size: 170,
+                        overrideCoverPath: overrideCoverPath,
+                      ),
+                      Positioned(
+                        top: 6,
+                        left: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          color: Colors.black.withValues(alpha: 0.78),
+                          child: const Text(
+                            '// DIR',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w900,
+                              color: YoinTheme.cyberCyan,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 6,
+                        right: 6,
+                        child: GestureDetector(
+                          onTap: onPlay,
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: const ShapeDecoration(
+                              color: YoinTheme.cyberMagenta,
+                              shape: BeveledRectangleBorder(
+                                borderRadius: BorderRadius.only(
+                                  topLeft: Radius.circular(7),
+                                  bottomRight: Radius.circular(7),
+                                ),
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 20,
+                              color: Colors.black,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(9, 7, 9, 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF060B18),
+                    border: Border(
+                      top: BorderSide(
+                        color: YoinTheme.cyberCyan.withValues(alpha: 0.55),
+                        width: 1.0,
+                      ),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '// ${title.toUpperCase()}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.6,
+                          color: YoinTheme.cyberCyan,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'TRK_${folder.totalTracks.toString().padLeft(2, '0')} · ACTIVE',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                          color: YoinTheme.cyberMagenta.withValues(alpha: 0.90),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // WARM: 1970s Walnut Vinyl LP Sleeve — double brass trim, serif cream title, brass medallion play
+    if (visual.isWarm) {
+      return GestureDetector(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Container(
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF2E2218), Color(0xFF17100B)],
+            ),
+            border: Border.all(
+              color: YoinTheme.warmBrass.withValues(alpha: 0.48),
+              width: 1.1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.55),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: YoinTheme.warmBrass.withValues(alpha: 0.22),
+                width: 0.8,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      FolderMosaicArt(
+                        folder: folder,
+                        accent: YoinTheme.warmBrass,
+                        size: 170,
+                        overrideCoverPath: overrideCoverPath,
+                      ),
+                      Positioned(
+                        bottom: 7,
+                        right: 7,
+                        child: GestureDetector(
+                          onTap: onPlay,
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: YoinTheme.warmBrass,
+                              border: Border.all(
+                                color: YoinTheme.warmCream,
+                                width: 1.4,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.55),
+                                  blurRadius: 8,
+                                ),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 20,
+                              color: Color(0xFF1B130D),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(9, 7, 9, 8),
+                  color: const Color(0xFF1A120C),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: 'serif',
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: YoinTheme.warmCream,
+                        ),
+                      ),
+                      const SizedBox(height: 1.5),
+                      Text(
+                        '${folder.totalTracks} tracks · LP',
+                        style: TextStyle(
+                          fontFamily: 'serif',
+                          fontSize: 10.5,
+                          fontStyle: FontStyle.italic,
+                          color: YoinTheme.warmBrass.withValues(alpha: 0.88),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // MONO: Swiss Brutalist Poster — sharp 0px frame, 1.5px white border, stark bottom label block
+    if (isMono) {
+      return GestureDetector(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.black,
+            border: Border.all(color: Colors.white, width: 1.4),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    FolderMosaicArt(
+                      folder: folder,
+                      accent: accent,
+                      size: 170,
+                      overrideCoverPath: overrideCoverPath,
+                    ),
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        color: YoinTheme.monoRed,
+                      ),
+                    ),
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: GestureDetector(
+                        onTap: onPlay,
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          color: Colors.white,
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
+                            size: 19,
+                            color: Colors.black,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.fromLTRB(9, 7, 9, 8),
+                decoration: const BoxDecoration(
+                  color: Colors.black,
+                  border: Border(
+                    top: BorderSide(color: Colors.white, width: 1.2),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '[ ${folder.totalTracks} TRK ]',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // HI-FI: Teenage Engineering Field Cartridge — brushed chassis, corner screws, LED header, square orange Play
+    if (isHifi) {
+      return GestureDetector(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: YoinHardwareDeckFrame(
+          visual: visual,
+          accent: accent,
+          inset: 5,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              gradient: const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xFF2B303D), Color(0xFF1A1E27)],
+              ),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.22),
+                width: 1.1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.50),
+                  blurRadius: 12,
+                  offset: const Offset(0, 5),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 5.5,
+                      height: 5.5,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: accent,
+                        boxShadow: [
+                          BoxShadow(
+                            color: accent.withValues(alpha: 0.9),
+                            blurRadius: 5,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        'DECK · ${folder.totalTracks}T',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 9,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.8,
+                          color: Colors.white.withValues(alpha: 0.68),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: FolderMosaicArt(
+                          folder: folder,
+                          accent: accent,
+                          size: 160,
+                          overrideCoverPath: overrideCoverPath,
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 6,
+                        right: 6,
+                        child: GestureDetector(
+                          onTap: onPlay,
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: accent,
+                              borderRadius: BorderRadius.circular(6),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: accent.withValues(alpha: 0.45),
+                                  blurRadius: 8,
+                                ),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 20,
+                              color: Colors.black,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 7),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF101319),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.10),
+                    ),
+                  ),
+                  child: Text(
+                    title.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.4,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // LUX: Editorial 26px floating liquid poster with glowing pill Play button
     return GestureDetector(
       onTap: onTap,
       onLongPress: onLongPress,
       child: Container(
-        decoration: YoinTheme.glassCard(
-          radius: radius,
-          elevated: !amoled,
-          amoled: amoled,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.24),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: accent.withValues(alpha: 0.22),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
         clipBehavior: Clip.antiAlias,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            FolderMosaicArt(folder: folder, accent: accent, size: 170, overrideCoverPath: overrideCoverPath),
+            FolderMosaicArt(
+              folder: folder,
+              accent: accent,
+              size: 170,
+              overrideCoverPath: overrideCoverPath,
+            ),
             Container(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    Colors.black.withValues(alpha: 0.05),
-                    Colors.black.withValues(alpha: 0.28),
-                    Colors.black.withValues(alpha: 0.92),
+                    Colors.transparent,
+                    Colors.black.withValues(alpha: 0.22),
+                    Color.lerp(Colors.black, accent, 0.18)!.withValues(alpha: 0.90),
                   ],
-                  stops: const [0.0, 0.48, 1.0],
+                  stops: const [0.0, 0.46, 1.0],
                 ),
               ),
             ),
             Positioned(
-              top: 8,
-              right: 8,
+              top: 10,
+              right: 10,
               child: GestureDetector(
                 onTap: onPlay,
                 child: Container(
-                  width: 34,
-                  height: 34,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: Colors.black.withValues(alpha: 0.62),
-                    border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.28)),
+                    color: accent.withValues(alpha: 0.90),
+                    boxShadow: [
+                      BoxShadow(
+                        color: accent.withValues(alpha: 0.48),
+                        blurRadius: 12,
+                      ),
+                    ],
                   ),
-                  child: const Icon(Icons.play_arrow_rounded,
-                      size: 19, color: Colors.white),
+                  child: const Icon(
+                    Icons.play_arrow_rounded,
+                    size: 20,
+                    color: Colors.black,
+                  ),
                 ),
               ),
             ),
             Positioned(
-              left: 12,
-              right: 12,
-              bottom: 11,
+              left: 13,
+              right: 13,
+              bottom: 12,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    YoinTheme.cleanFolderLabel(folder.name),
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 14,
+                      fontSize: 15,
                       fontWeight: FontWeight.w900,
-                      letterSpacing: -0.2,
+                      letterSpacing: -0.35,
                       color: Colors.white,
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${folder.totalTracks} tracks',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: accent,
+                  const SizedBox(height: 3),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      '${folder.totalTracks} tracks',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ],
@@ -2147,7 +2536,7 @@ class _VisualFolderCard extends StatelessWidget {
   }
 }
 
-class _FolderTile extends StatelessWidget {
+class _FolderTile extends ConsumerWidget {
   const _FolderTile({
     required this.folder,
     required this.accent,
@@ -2167,38 +2556,77 @@ class _FolderTile extends StatelessWidget {
   final String? overrideCoverPath;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final visual = ref.watch(yoinVisualSettingsProvider);
+    final isMono = visual.isMonolith;
+    final isHifi = visual.isHifi;
+    final title = YoinTheme.cleanFolderLabel(folder.name);
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: YoinTheme.glassCard(radius: radius, amoled: amoled),
+      margin: EdgeInsets.only(bottom: isMono ? 0 : 8),
+      decoration: isMono
+          ? BoxDecoration(
+              color: Colors.black,
+              border: Border(
+                bottom: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.30),
+                  width: 1.0,
+                ),
+              ),
+            )
+          : yoinSkinSurfaceDecoration(
+              visual: visual,
+              accent: accent,
+              selected: false,
+            ),
       child: ListTile(
         onTap: onTap,
         onLongPress: onLongPress,
         leading: ClipRRect(
-          borderRadius: BorderRadius.circular(radius * 0.75),
+          borderRadius: BorderRadius.circular(isMono ? 0 : (isHifi ? 5 : 15)),
           child: SizedBox(
             width: 48,
             height: 48,
-            child: FolderMosaicArt(folder: folder, accent: accent, size: 48, overrideCoverPath: overrideCoverPath),
+            child: FolderMosaicArt(
+              folder: folder,
+              accent: accent,
+              size: 48,
+              overrideCoverPath: overrideCoverPath,
+            ),
           ),
         ),
-        title: Text(YoinTheme.cleanFolderLabel(folder.name),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text(
-          '${folder.totalTracks} items${folder.subfolders.isNotEmpty ? ' • ${folder.subfolders.length} folders' : ''}',
-          style: TextStyle(
-              fontSize: 12, color: Colors.white.withValues(alpha: 0.55)),
+        title: Text(
+          (isMono || isHifi) ? title.toUpperCase() : title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: yoinSkinTitleStyle(
+            visual: visual,
+            accent: accent,
+            fontSize: 13.5,
+            active: false,
+          ),
         ),
-        trailing: Icon(Icons.chevron_right_rounded,
-            color: Colors.white.withValues(alpha: 0.45)),
+        subtitle: Text(
+          isMono
+              ? '[ ${folder.totalTracks} ITEMS${folder.subfolders.isNotEmpty ? ' // ${folder.subfolders.length} DIR' : ''} ]'
+              : '${folder.totalTracks} items${folder.subfolders.isNotEmpty ? ' • ${folder.subfolders.length} folders' : ''}',
+          style: TextStyle(
+            fontFamily: (isMono || isHifi) ? 'monospace' : null,
+            fontSize: 11,
+            color: Colors.white.withValues(alpha: 0.58),
+          ),
+        ),
+        trailing: Icon(
+          isMono ? Icons.arrow_forward_sharp : Icons.chevron_right_rounded,
+          size: isMono ? 17 : 22,
+          color: isHifi ? accent : Colors.white.withValues(alpha: 0.55),
+        ),
       ),
     );
   }
 }
 
-class _TrackTile extends StatelessWidget {
+class _TrackTile extends ConsumerWidget {
   const _TrackTile({
     required this.track,
     this.overrideData,
@@ -2228,151 +2656,523 @@ class _TrackTile extends StatelessWidget {
   final String? albumArtist;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final visual = ref.watch(yoinVisualSettingsProvider);
+    final isMono = visual.isMonolith;
+    final isHifi = visual.isHifi;
     final parsed = MediaNameCleaner.parse(track.title);
     final title = overrideData?.customTitle ??
         (track.artistOverride != null ? track.title : parsed.title);
-    final artist =
-        overrideData?.customArtist ?? track.artistOverride ?? albumArtist ?? parsed.artist;
+    final artist = overrideData?.customArtist ??
+        track.artistOverride ??
+        albumArtist ??
+        parsed.artist;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 4),
-      decoration: isActive
-          ? YoinTheme.glassCard(
-              radius: radius,
-              tint: accent.withValues(alpha: 0.16),
-              borderColor: accent.withValues(alpha: 0.45),
-            )
-          : null,
-      child: ListTile(
-        onTap: onTap,
-        onLongPress: onMoreTap,
-        contentPadding: const EdgeInsets.fromLTRB(8, 3, 2, 3),
-        shape:
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
-        leading: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (trackNumberLabel != null)
-              SizedBox(
-                width: 26,
-                child: Text(
-                  trackNumberLabel!,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: isActive
-                        ? accent
-                        : Colors.white.withValues(alpha: 0.48),
-                  ),
-                ),
-              ),
-            (albumCoverPath != null && File(albumCoverPath!).existsSync())
-                ? ClipRRect(
-                    borderRadius: BorderRadius.circular(radius * 0.78),
-                    child: Image.file(
-                      File(albumCoverPath!),
-                      width: 46,
-                      height: 46,
-                      fit: BoxFit.cover,
-                      cacheWidth: 128,
-                    ),
-                  )
-                : TrackThumbnail(
-                    track: track,
-                    size: 46,
-                    radius: radius * 0.78,
-                    isActive: isActive,
-                  ),
-          ],
-        ),
-        title: Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
-            color: isActive ? accent : Colors.white,
+    final isCyber = visual.isCyber;
+    final isWarm = visual.isWarm;
+    final artRadius = isWarm
+        ? 99.0
+        : (isMono ? 0.0 : (isCyber ? 2.0 : (isHifi ? 5.0 : 14.0)));
+    final monoInverted = isMono && isActive;
+    final subColor = monoInverted
+        ? Colors.black.withValues(alpha: 0.72)
+        : isWarm
+            ? YoinTheme.warmBrass.withValues(alpha: 0.80)
+            : isCyber
+                ? YoinTheme.cyberCyan.withValues(alpha: 0.68)
+                : Colors.white.withValues(alpha: 0.58);
+
+    final Decoration rowDeco;
+    if (isMono) {
+      // MONO: Full architectural ledger — solid WHITE inversion on active track!
+      rowDeco = BoxDecoration(
+        color: isActive ? Colors.white : Colors.black,
+        border: Border(
+          bottom: BorderSide(
+            color: isActive ? Colors.white : Colors.white.withValues(alpha: 0.22),
+            width: 1.0,
           ),
         ),
-        subtitle: Row(
-          children: [
-            Flexible(
-              child: Text(
-                artist != null
-                    ? '$artist • ${track.extension}'
-                    : track.extension,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 11, color: Colors.white.withValues(alpha: 0.54)),
-              ),
-            ),
-            if (track.isStream) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                decoration: BoxDecoration(
-                  color: Colors.purpleAccent.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'HYBRID',
-                  style: TextStyle(
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.purpleAccent,
-                  ),
-                ),
-              ),
-            ],
-            if (track.lrcPath != null) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  'LRC',
-                  style: TextStyle(
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w800,
-                    color: accent,
-                  ),
-                ),
-              ),
-            ],
-          ],
+      );
+    } else if (isCyber) {
+      // CYBER: Beveled cut-corner neon HUD strip with magenta lock-on when active
+      rowDeco = ShapeDecoration(
+        color: isActive ? const Color(0xFF140A26) : const Color(0xFF070E20),
+        shape: BeveledRectangleBorder(
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(10),
+            bottomRight: Radius.circular(10),
+          ),
+          side: BorderSide(
+            color: isActive
+                ? YoinTheme.cyberMagenta
+                : YoinTheme.cyberCyan.withValues(alpha: 0.34),
+            width: isActive ? 1.4 : 0.9,
+          ),
         ),
-        trailing: Row(
+        shadows: isActive
+            ? [
+                BoxShadow(
+                  color: YoinTheme.cyberMagenta.withValues(alpha: 0.32),
+                  blurRadius: 14,
+                ),
+              ]
+            : null,
+      );
+    } else if (isWarm) {
+      // WARM: Vinyl lounge ledger — circular disc art + brass hairline rule (no boxy cards)
+      rowDeco = BoxDecoration(
+        color: isActive
+            ? YoinTheme.warmBrass.withValues(alpha: 0.14)
+            : Colors.transparent,
+        border: Border(
+          bottom: BorderSide(
+            color: isActive
+                ? YoinTheme.warmBrass.withValues(alpha: 0.65)
+                : YoinTheme.warmBrass.withValues(alpha: 0.16),
+            width: isActive ? 1.1 : 0.8,
+          ),
+        ),
+      );
+    } else if (isHifi) {
+      // HI-FI: Brushed metallic rack strip with glowing orange left LED rail when active
+      rowDeco = BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: isActive
+              ? [
+                  Color.lerp(const Color(0xFF2B303D), accent, 0.24)!,
+                  const Color(0xFF1A1E27),
+                ]
+              : const [
+                  Color(0xFF232732),
+                  Color(0xFF1A1D25),
+                ],
+        ),
+        border: Border.all(
+          color: isActive
+              ? accent.withValues(alpha: 0.85)
+              : Colors.white.withValues(alpha: 0.12),
+          width: isActive ? 1.2 : 0.9,
+        ),
+      );
+    } else {
+      // LUX: Airy rows over aurora; active track blooms into frosted colored glass pill
+      rowDeco = isActive
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(20),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  accent.withValues(alpha: 0.30),
+                  Colors.white.withValues(alpha: 0.08),
+                ],
+              ),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.65),
+                width: 1.0,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.26),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            )
+          : BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              color: Colors.white.withValues(alpha: 0.035),
+            );
+    }
+
+    return Dismissible(
+      key: ValueKey('swipe_${track.path}_${trackNumberLabel ?? ''}'),
+      direction: DismissDirection.horizontal,
+      dismissThresholds: const {
+        DismissDirection.startToEnd: 0.26,
+        DismissDirection.endToStart: 0.26,
+      },
+      movementDuration: const Duration(milliseconds: 220),
+      background: Container(
+        margin: EdgeInsets.only(
+          bottom: (visual.isMonolith || visual.isWarm)
+              ? 0
+              : (visual.isHifi || visual.isCyber ? 6 : 5),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        alignment: Alignment.centerLeft,
+        decoration: BoxDecoration(
+          color: visual.isMonolith
+              ? Colors.white
+              : accent.withValues(alpha: 0.22),
+          borderRadius: BorderRadius.circular(visual.isMonolith ? 0.0 : (visual.isCyber ? 4.0 : (visual.isHifi ? 8.0 : (visual.isWarm ? 12.0 : 18.0)))),
+          border: Border.all(
+            color: visual.isMonolith
+                ? Colors.white
+                : accent.withValues(alpha: 0.72),
+            width: 1.0,
+          ),
+        ),
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (isActive) ...[
-              LiveEqBars(isPlaying: isPlaying, color: accent),
-              const SizedBox(width: 4),
-            ],
-            if (dragIndex != null)
-              ReorderableDragStartListener(
-                index: dragIndex!,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                  child: Icon(Icons.drag_handle_rounded,
-                      size: 20, color: accent.withValues(alpha: 0.85)),
-                ),
+            Icon(
+              Icons.queue_play_next_rounded,
+              size: 20,
+              color: visual.isMonolith ? Colors.black : accent,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              (visual.isMonolith || visual.isCyber || visual.isHifi)
+                  ? 'PLAY NEXT'
+                  : 'Play Next',
+              style: TextStyle(
+                fontFamily: (visual.isMonolith || visual.isCyber || visual.isHifi)
+                    ? 'monospace'
+                    : (visual.isWarm ? 'serif' : null),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w900,
+                color: visual.isMonolith ? Colors.black : accent,
               ),
-            IconButton(
-              onPressed: onMoreTap,
-              icon: Icon(Icons.more_vert_rounded,
-                  size: 19, color: Colors.white.withValues(alpha: 0.45)),
             ),
           ],
         ),
       ),
+      secondaryBackground: Container(
+        margin: EdgeInsets.only(
+          bottom: (visual.isMonolith || visual.isWarm)
+              ? 0
+              : (visual.isHifi || visual.isCyber ? 6 : 5),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        alignment: Alignment.centerRight,
+        decoration: BoxDecoration(
+          color: (visual.isMonolith
+                  ? YoinTheme.monoRed
+                  : (visual.isCyber ? YoinTheme.cyberMagenta : Colors.pinkAccent))
+              .withValues(alpha: visual.isMonolith ? 0.92 : 0.22),
+          borderRadius: BorderRadius.circular(visual.isMonolith ? 0.0 : (visual.isCyber ? 4.0 : (visual.isHifi ? 8.0 : (visual.isWarm ? 12.0 : 18.0)))),
+          border: Border.all(
+            color: visual.isMonolith
+                ? YoinTheme.monoRed
+                : (visual.isCyber ? YoinTheme.cyberMagenta : Colors.pinkAccent)
+                    .withValues(alpha: 0.72),
+            width: 1.0,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              (visual.isMonolith || visual.isCyber || visual.isHifi)
+                  ? 'FAVORITE'
+                  : 'Favorite',
+              style: TextStyle(
+                fontFamily: (visual.isMonolith || visual.isCyber || visual.isHifi)
+                    ? 'monospace'
+                    : (visual.isWarm ? 'serif' : null),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w900,
+                color: visual.isMonolith
+                    ? Colors.white
+                    : (visual.isCyber
+                        ? YoinTheme.cyberMagenta
+                        : Colors.pinkAccent),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              Icons.favorite_rounded,
+              size: 19,
+              color: visual.isMonolith
+                  ? Colors.white
+                  : (visual.isCyber
+                      ? YoinTheme.cyberMagenta
+                      : Colors.pinkAccent),
+            ),
+          ],
+        ),
+      ),
+      confirmDismiss: (dir) async {
+        HapticFeedback.mediumImpact();
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (dir == DismissDirection.startToEnd) {
+          await ref.read(yoinPlayerProvider.notifier).playNext(track);
+          if (context.mounted) {
+            messenger?.hideCurrentSnackBar();
+            messenger?.showSnackBar(
+              SnackBar(
+                duration: const Duration(milliseconds: 1400),
+                content: Text('Queued next: $title'),
+              ),
+            );
+          }
+        } else {
+          final nowFav = await ref
+              .read(yoinPlayerProvider.notifier)
+              .toggleFavoriteTrack(track);
+          if (context.mounted) {
+            messenger?.hideCurrentSnackBar();
+            messenger?.showSnackBar(
+              SnackBar(
+                duration: const Duration(milliseconds: 1400),
+                content: Text(
+                  nowFav
+                      ? 'Added to Favorites: $title'
+                      : 'Removed from Favorites: $title',
+                ),
+              ),
+            );
+          }
+        }
+        return false;
+      },
+      child: Container(
+      margin: EdgeInsets.only(
+        bottom: (isMono || isWarm) ? 0 : (isHifi || isCyber ? 6 : 5),
+      ),
+      decoration: rowDeco,
+      child: Stack(
+        children: [
+          if ((isHifi || isCyber) && isActive)
+            Positioned(
+              left: 0,
+              top: 8,
+              bottom: 8,
+              width: 3.5,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: isCyber ? YoinTheme.cyberCyan : accent,
+                  borderRadius: isCyber
+                      ? BorderRadius.zero
+                      : const BorderRadius.horizontal(
+                          right: Radius.circular(3),
+                        ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: (isCyber ? YoinTheme.cyberCyan : accent)
+                          .withValues(alpha: 0.95),
+                      blurRadius: 8,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ListTile(
+            onTap: onTap,
+            onLongPress: onMoreTap,
+            contentPadding: EdgeInsets.fromLTRB(isHifi ? 10 : 8, 3, 2, 3),
+            leading: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (trackNumberLabel != null)
+                  Container(
+                    width: 26,
+                    padding: isHifi
+                        ? const EdgeInsets.symmetric(vertical: 3)
+                        : EdgeInsets.zero,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: isHifi
+                        ? BoxDecoration(
+                            color: const Color(0xFF101319),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: isActive
+                                  ? accent.withValues(alpha: 0.7)
+                                  : Colors.white.withValues(alpha: 0.12),
+                            ),
+                          )
+                        : null,
+                    child: Text(
+                      trackNumberLabel!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                        color: monoInverted
+                            ? Colors.black
+                            : (isActive
+                                ? accent
+                                : Colors.white.withValues(alpha: 0.52)),
+                      ),
+                    ),
+                  ),
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    (albumCoverPath != null &&
+                            File(albumCoverPath!).existsSync())
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(artRadius),
+                            child: Image.file(
+                              File(albumCoverPath!),
+                              width: 48,
+                              height: 48,
+                              fit: BoxFit.cover,
+                              cacheWidth: 128,
+                            ),
+                          )
+                        : TrackThumbnail(
+                            track: track,
+                            size: 48,
+                            radius: artRadius,
+                            isActive: isActive,
+                          ),
+                    if (isActive)
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.56),
+                          borderRadius: BorderRadius.circular(artRadius),
+                          border: Border.all(
+                            color: isMono ? YoinTheme.monoRed : accent,
+                            width: 1.4,
+                          ),
+                        ),
+                        child: Center(
+                          child: YoinLiveEqBars(
+                            isPlaying: isPlaying,
+                            color: isMono ? Colors.white : accent,
+                            size: 20,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+            title: Text(
+              isMono ? title.toUpperCase() : title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: yoinSkinTitleStyle(
+                visual: visual,
+                accent: accent,
+                fontSize: isMono ? 13 : 14,
+                fontWeight: isActive ? FontWeight.w900 : FontWeight.w700,
+                active: isActive,
+              ),
+            ),
+            subtitle: Row(
+              children: [
+                if (monoInverted) ...[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(right: 5),
+                    color: YoinTheme.monoRed,
+                  ),
+                ],
+                Flexible(
+                  child: Text(
+                    isMono
+                        ? '${(artist ?? 'LOCAL').toUpperCase()} [${track.extension}]'
+                        : (artist != null
+                            ? '$artist • ${track.extension}'
+                            : track.extension),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: (isMono || isHifi) ? 'monospace' : null,
+                      fontSize: 10.5,
+                      fontWeight: monoInverted ? FontWeight.w800 : FontWeight.w500,
+                      color: subColor,
+                    ),
+                  ),
+                ),
+                if (track.isStream) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: monoInverted
+                          ? Colors.black
+                          : Colors.purpleAccent.withValues(alpha: 0.24),
+                      borderRadius: BorderRadius.circular(isMono ? 0 : 4),
+                    ),
+                    child: const Text(
+                      'HYBRID',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+                if (track.lrcPath != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: monoInverted
+                          ? Colors.black
+                          : accent.withValues(alpha: 0.20),
+                      borderRadius: BorderRadius.circular(isMono ? 0 : 4),
+                    ),
+                    child: Text(
+                      'LRC',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w900,
+                        color: monoInverted ? Colors.white : accent,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isActive) ...[
+                  LiveEqBars(
+                    isPlaying: isPlaying,
+                    color: monoInverted ? Colors.black : accent,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                if (dragIndex != null)
+                  ReorderableDragStartListener(
+                    index: dragIndex!,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 8),
+                      child: Icon(
+                        Icons.drag_handle_rounded,
+                        size: 20,
+                        color: monoInverted
+                            ? Colors.black
+                            : accent.withValues(alpha: 0.85),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  onPressed: onMoreTap,
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    size: 19,
+                    color: monoInverted
+                        ? Colors.black
+                        : Colors.white.withValues(alpha: 0.50),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
     );
   }
 }

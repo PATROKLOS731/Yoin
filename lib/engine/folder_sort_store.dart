@@ -232,6 +232,15 @@ class FolderSortStore {
     await setSortMode(folderPath, TrackSortMode.albumOrder);
   }
 
+  static Future<void> clearAlbumOrder(String folderPath) async {
+    final orders = await _loadOrders();
+    orders.remove(folderPath);
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(orders.map((k, v) => MapEntry(k, v.toJson())));
+    await prefs.setString(_ordersKey, encoded);
+    await setSortMode(folderPath, TrackSortMode.titleAsc);
+  }
+
   static int? extractFilenameTrackCode(String rawTitle) {
     final m = _leadingNumRe.firstMatch(rawTitle);
     if (m == null) return null;

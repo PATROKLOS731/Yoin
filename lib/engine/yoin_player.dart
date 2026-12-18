@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
-import 'package:material_ui/material_ui.dart';
+import 'dart:math';
+import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -12,10 +13,13 @@ import '../features/lyrics/lyrics_engine.dart';
 import 'ab_loop_store.dart';
 import 'bookmark_store.dart';
 import 'folder_profile_store.dart';
+import 'embedded_tag_reader.dart';
 import 'folder_scanner.dart';
 import 'folder_sort_store.dart';
 import 'lyrics_offset_store.dart';
 import 'media_name_cleaner.dart';
+import 'play_history_store.dart';
+import 'play_stats_store.dart';
 import 'session_store.dart';
 import 'sound_lab_store.dart';
 import 'spotify_youtube_bridge.dart';
@@ -24,6 +28,7 @@ import 'thumbnail_cache.dart';
 import 'yoin_audio_focus.dart';
 import 'yoin_audio_handler.dart';
 import 'yoin_db.dart';
+import 'yoin_shake_bridge.dart';
 import 'yoin_widget_bridge.dart';
 
 final yoinCorePlayerProvider = Provider<Player>((ref) {
@@ -54,7 +59,8 @@ class YoinPlayerState {
     this.bookmarks = const [],
     this.sleepRemaining,
     this.isFavorite = false,
-    this.smartRadioEnabled = true,
+    this.smartRadioEnabled = false,
+    this.autoFetchOnlineMeta = false,
     this.isCurrentStreamCached = false,
     this.activeOverride,
     this.loopPointA,
@@ -85,6 +91,7 @@ class YoinPlayerState {
   final Duration? sleepRemaining;
   final bool isFavorite;
   final bool smartRadioEnabled;
+  final bool autoFetchOnlineMeta;
   final bool isCurrentStreamCached;
   final TrackOverride? activeOverride;
   final Duration? loopPointA;
@@ -122,6 +129,7 @@ class YoinPlayerState {
     bool clearSleep = false,
     bool? isFavorite,
     bool? smartRadioEnabled,
+    bool? autoFetchOnlineMeta,
     bool? isCurrentStreamCached,
     TrackOverride? activeOverride,
     bool clearOverride = false,
@@ -158,6 +166,7 @@ class YoinPlayerState {
           clearSleep ? null : (sleepRemaining ?? this.sleepRemaining),
       isFavorite: isFavorite ?? this.isFavorite,
       smartRadioEnabled: smartRadioEnabled ?? this.smartRadioEnabled,
+      autoFetchOnlineMeta: autoFetchOnlineMeta ?? this.autoFetchOnlineMeta,
       isCurrentStreamCached:
           isCurrentStreamCached ?? this.isCurrentStreamCached,
       activeOverride:
@@ -182,14 +191,16 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   final ValueNotifier<Duration> durationNotifier = ValueNotifier(Duration.zero);
 
   final _subs = <StreamSubscription>[];
+  final _rng = Random();
+  StreamSubscription<void>? _globalShakeSub;
   Timer? _sleepTimer;
   Timer? _statsTimer;
+  Timer? _stallWatchdog;
   String? _loadedTrackPath;
   int _lastSavedSec = -10;
   int _pendingStatSeconds = 0;
   bool _countedPlayForCurrent = false;
-  bool _isHybridQueue = false;
-  bool _advancingHybrid = false;
+  bool _advancingAuto = false;
   bool _fetchingRadio = false;
   bool _highlightAdvancing = false;
   bool _deckBActive = false;
@@ -200,9 +211,30 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   Duration _pendingRestorePos = Duration.zero;
   List<YoinTrack> _knownLocalLibrary = const [];
 
+  // Single-Media deterministic transition guards (eliminates multi-track skips)
+  int _playGeneration = 0;
+  bool _openingTrack = false;
+  bool _armedForCompletion = false;
+  int _lastManualNavMs = 0;
+  DateTime _navGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // Cached DSP values so flat playback never thrashes mpv's filter graph
+  String? _lastAppliedAf;
+  double? _lastAppliedRate;
+  double? _lastAppliedPitch;
+  bool? _lastAppliedPitchCorr;
+
+  List<YoinTrack> get localLibrary => _knownLocalLibrary;
+
   void setLocalLibraryReference(List<YoinTrack> tracks) {
     _knownLocalLibrary = tracks;
   }
+
+  void _armNavigationGrace([int graceMs = 900]) {
+    _navGraceUntil = DateTime.now().add(Duration(milliseconds: graceMs));
+  }
+
+  bool get _inNavGrace => DateTime.now().isBefore(_navGraceUntil);
 
   @override
   YoinPlayerState build() {
@@ -214,7 +246,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     videoController = VideoController(player);
     _audioHandler = ref.read(yoinAudioHandlerProvider);
 
-    // Route lockscreen & Bluetooth earbud controls directly through YoinPlayerNotifier
     _audioHandler?.onPlayRequested = () => play();
     _audioHandler?.onPauseRequested = () => pause(userInitiated: true);
     _audioHandler?.onSkipNextRequested = () => next();
@@ -227,6 +258,11 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       onPrevious: () => previous(),
       onToggleFavorite: () => toggleFavoriteCurrent(),
     );
+
+    ref.listen<ShakeConfig>(shakeSettingsProvider, (prev, next) {
+      _syncGlobalShake(next);
+    });
+    _syncGlobalShake(ref.read(shakeSettingsProvider));
 
     ref.listen<YoinVisualSettings>(yoinVisualSettingsProvider, (prev, next) {
       if (prev?.skin != next.skin) {
@@ -275,9 +311,19 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
             addSeconds: _pendingStatSeconds,
             incrementPlay: true,
           ));
+          unawaited(PlayStatsStore.record(
+            track: state.currentTrack!,
+            addSeconds: _pendingStatSeconds,
+            incrementPlay: true,
+          ));
+          unawaited(PlayHistoryStore.record(state.currentTrack!));
           _pendingStatSeconds = 0;
         } else if (_pendingStatSeconds >= 10) {
           unawaited(YoinDb.recordListen(
+            track: state.currentTrack!,
+            addSeconds: _pendingStatSeconds,
+          ));
+          unawaited(PlayStatsStore.record(
             track: state.currentTrack!,
             addSeconds: _pendingStatSeconds,
           ));
@@ -301,14 +347,28 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         }
       }),
       player.stream.position.listen((pos) {
-        if (_pendingSessionRestore) return;
+        if (_pendingSessionRestore || _openingTrack) return;
         if ((pos.inMilliseconds - positionNotifier.value.inMilliseconds)
                 .abs() >=
-            120) {
+            40) {
           positionNotifier.value = pos;
         }
-        _handleLoopAndHighlights(pos);
-        _driveDualDeckCrossfade(pos, durationNotifier.value);
+
+        // Only arm automatic EOF advance after real playback progress on the current track
+        if (durationNotifier.value.inMilliseconds <= 0 &&
+            player.state.duration.inMilliseconds > 0) {
+          durationNotifier.value = player.state.duration;
+        }
+        final durMs = durationNotifier.value.inMilliseconds;
+        if (!_inNavGrace && pos.inMilliseconds >= 600 && durMs >= 1500) {
+          _armedForCompletion = true;
+        }
+
+        if (_armedForCompletion && !_inNavGrace) {
+          _handleLoopAndHighlights(pos);
+          _driveDualDeckCrossfade(pos, durationNotifier.value);
+        }
+
         if ((pos.inSeconds - _lastSavedSec).abs() >= 5) {
           _lastSavedSec = pos.inSeconds;
           _saveFolderResume();
@@ -316,36 +376,46 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         }
       }),
       player.stream.duration.listen((dur) {
+        if (_openingTrack) return;
         durationNotifier.value = dur;
       }),
-      player.stream.completed.listen((done) {
-        if (done && !_advancingHybrid) {
-          _advancingHybrid = true;
-          unawaited(_onPrimaryTrackCompleted().whenComplete(() {
-            _advancingHybrid = false;
-          }));
+      player.stream.error.listen((err) {
+        debugPrint('[YOIN MPV ERROR] $err');
+        final lower = err.toLowerCase();
+        if (lower.contains('lavfi') ||
+            lower.contains('filter') ||
+            lower.contains('af') ||
+            lower.contains('audio')) {
+          _lastAppliedAf = '';
+          unawaited(() async {
+            try {
+              await (player.platform as dynamic).setProperty('af', '');
+            } catch (_) {}
+          }());
         }
       }),
-      player.stream.playlist.listen((pl) {
-        if (!_isHybridQueue &&
-            !_deckBActive &&
-            !_pendingSessionRestore &&
-            pl.index >= 0 &&
-            pl.index < state.queue.length) {
-          final track = state.queue[pl.index];
-          state = state.copyWith(
-            currentIndex: pl.index,
-            videoMode: track.isVideo ? state.videoMode : false,
-          );
-          _onTrackActivated(track);
-          _maybeTriggerSmartRadio();
+      player.stream.completed.listen((done) {
+        if (!done ||
+            !_armedForCompletion ||
+            _openingTrack ||
+            _inNavGrace ||
+            _advancingAuto) {
+          return;
         }
+        _armedForCompletion = false;
+        _advancingAuto = true;
+        final gen = _playGeneration;
+        unawaited(_onPrimaryTrackCompleted(gen).whenComplete(() {
+          _advancingAuto = false;
+        }));
       }),
     ]);
 
     ref.onDispose(() {
+      _globalShakeSub?.cancel();
       _sleepTimer?.cancel();
       _statsTimer?.cancel();
+      _stallWatchdog?.cancel();
       positionNotifier.dispose();
       durationNotifier.dispose();
       for (final s in _subs) {
@@ -360,24 +430,31 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
 
   Future<void> _initEngineProps() async {
     try {
-      await (player.platform as dynamic).setProperty('gapless-audio', 'yes');
-      await (_deckB.platform as dynamic).setProperty('gapless-audio', 'yes');
+      await player.setPlaylistMode(PlaylistMode.none);
+      await _deckB.setPlaylistMode(PlaylistMode.none);
+      await (player.platform as dynamic).setProperty('gapless-audio', 'no');
+      await (_deckB.platform as dynamic).setProperty('gapless-audio', 'no');
     } catch (_) {}
     try {
       final prefs = await SharedPreferences.getInstance();
       final cf = prefs.getInt('yoin_crossfade_sec') ?? 0;
+      final radioOn = prefs.getBool('yoin_smart_radio_v1') ?? false;
+      final autoMeta = prefs.getBool('yoin_auto_fetch_meta_v1') ?? false;
       final lab = await SoundLabStore.load();
-      state = state.copyWith(crossfadeSeconds: cf, soundLab: lab);
-      await _applyAudioDsp();
+      state = state.copyWith(
+        crossfadeSeconds: cf,
+        soundLab: lab,
+        smartRadioEnabled: radioOn,
+        autoFetchOnlineMeta: autoMeta,
+      );
+      await _applyAudioDsp(force: true);
     } catch (_) {}
 
-    // Instant Cold-Start Session Restore (paused on frame 1 at exact timestamp)
     try {
       final saved = await SessionStore.load();
       if (saved != null && state.queue.isEmpty) {
         _pendingSessionRestore = true;
         _pendingRestorePos = Duration(milliseconds: saved.positionMs);
-        _isHybridQueue = saved.queue.any((t) => t.isStream);
         positionNotifier.value = _pendingRestorePos;
 
         state = state.copyWith(
@@ -403,8 +480,8 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     ));
   }
 
-  /// True Dual-Deck Overlapping Crossfade with millisecond-accurate Deck B -> Deck A handoff.
   void _driveDualDeckCrossfade(Duration pos, Duration dur) {
+    if (!state.isPlaying || _openingTrack || _inNavGrace) return;
     final cf = state.crossfadeSeconds;
     if (cf <= 0 || dur.inSeconds <= cf * 2 + 3 || state.queue.length < 2) {
       return;
@@ -415,7 +492,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     final remMs = dur.inMilliseconds - pos.inMilliseconds;
 
     if (!_deckBActive && remMs > 0 && remMs <= cfMs) {
-      final nextIdx = _computeNextIndex();
+      final nextIdx = _computeNextIndex(isManual: false);
       if (nextIdx == null || nextIdx == state.currentIndex) return;
       final nextTrack = state.queue[nextIdx];
       if (nextTrack.isVideo || nextTrack.isStream) return;
@@ -444,97 +521,143 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     }
   }
 
-  Future<void> _onPrimaryTrackCompleted() async {
-    // Seamless millisecond-matched Deck B handoff (no 00:00 restart glitch!)
+  Future<void> _onPrimaryTrackCompleted(int gen) async {
+    if (gen != _playGeneration || state.queue.isEmpty) return;
+
     if (_deckBActive && _deckBTargetIndex != null) {
       final targetIdx = _deckBTargetIndex!;
       final targetTrack = state.queue[targetIdx];
       final targetVol = _isDucked ? 28.0 : 100.0;
 
-      // Keep Deck B playing audibly while Deck A loads and seeks to Deck B's exact position
-      await player.setVolume(0.0);
-      await _deckB.setVolume(targetVol);
-
-      if (_isHybridQueue) {
-        await player.open(Media(targetTrack.path), play: false);
-      } else {
-        await player.open(
-          Playlist(
-            state.queue.map((t) => Media(t.path)).toList(),
-            index: targetIdx,
-          ),
-          play: false,
-        );
-        await player.setPlaylistMode(state.repeatMode);
-        await player.setShuffle(state.isShuffle);
-      }
-
+      final nextGen = ++_playGeneration;
+      _openingTrack = true;
+      _armedForCompletion = false;
+      _armNavigationGrace(1100);
       try {
-        await player.stream.duration
-            .firstWhere((d) => d > Duration.zero)
-            .timeout(const Duration(milliseconds: 800));
-      } catch (_) {}
+        await player.setVolume(0.0);
+        await _deckB.setVolume(targetVol);
+        await player.open(Media(targetTrack.path), play: false);
+        await player.setPlaylistMode(PlaylistMode.none);
 
-      final liveDeckBPos = _deckB.state.position;
-      if (liveDeckBPos > const Duration(milliseconds: 250)) {
-        await player.seek(liveDeckBPos + const Duration(milliseconds: 70));
+        try {
+          await player.stream.duration
+              .firstWhere((d) => d > Duration.zero)
+              .timeout(const Duration(milliseconds: 800));
+        } catch (_) {}
+
+        if (nextGen != _playGeneration) return;
+
+        final liveDeckBPos = _deckB.state.position;
+        if (liveDeckBPos > const Duration(milliseconds: 250)) {
+          await player.seek(liveDeckBPos + const Duration(milliseconds: 70));
+        }
+
+        await _applyAudioDsp();
+        await player.play();
+        await player.setVolume(targetVol);
+        await _deckB.stop();
+
+        _deckBActive = false;
+        _deckBTargetIndex = null;
+
+        state = state.copyWith(currentIndex: targetIdx, videoMode: false);
+        unawaited(_onTrackActivated(targetTrack));
+        unawaited(_maybeTriggerSmartRadio());
+      } finally {
+        if (nextGen == _playGeneration) _openingTrack = false;
       }
-
-      await _applyAudioDsp();
-      await player.play();
-      await player.setVolume(targetVol);
-      await _deckB.stop();
-
-      _deckBActive = false;
-      _deckBTargetIndex = null;
-
-      state = state.copyWith(currentIndex: targetIdx, videoMode: false);
-      _onTrackActivated(targetTrack);
-      _maybeTriggerSmartRadio();
       return;
     }
 
     await player.setVolume(_isDucked ? 28.0 : 100.0);
-    if (_isHybridQueue) {
-      await _advanceHybridQueue();
-    } else if (state.smartRadioEnabled &&
-        state.queue.length - state.currentIndex <= 1) {
-      await _maybeTriggerSmartRadio();
+
+    if (state.repeatMode == PlaylistMode.single) {
+      await _openTrackForGeneration(
+        index: state.currentIndex,
+        gen: ++_playGeneration,
+        autoPlay: true,
+      );
+      return;
     }
+
+    var nextIdx = _computeNextIndex(isManual: false);
+    if (nextIdx == null && state.smartRadioEnabled) {
+      await _maybeTriggerSmartRadio();
+      if (gen != _playGeneration) return;
+      nextIdx = _computeNextIndex(isManual: false);
+    }
+    if (nextIdx == null) return;
+
+    await _openTrackForGeneration(
+      index: nextIdx,
+      gen: ++_playGeneration,
+      autoPlay: true,
+    );
   }
 
-  int? _computeNextIndex() {
-    if (state.queue.isEmpty) return null;
-    if (state.repeatMode == PlaylistMode.single) return state.currentIndex;
+  int? _computeNextIndex({required bool isManual}) {
+    final len = state.queue.length;
+    if (len == 0) return null;
+    if (!isManual && state.repeatMode == PlaylistMode.single) {
+      return state.currentIndex;
+    }
+    if (state.isShuffle && len > 1) {
+      var pick = _rng.nextInt(len - 1);
+      if (pick >= state.currentIndex) pick += 1;
+      return pick;
+    }
     final n = state.currentIndex + 1;
-    if (n < state.queue.length) return n;
-    if (state.repeatMode == PlaylistMode.loop) return 0;
-    return null;
+    if (n < len) return n;
+    if (state.repeatMode == PlaylistMode.loop ||
+        (isManual && state.repeatMode == PlaylistMode.single)) {
+      return 0;
+    }
+    return isManual ? 0 : null;
   }
 
-  Future<void> _applyAudioDsp() async {
+  Future<void> _applyAudioDsp({bool force = false}) async {
     final lab = state.soundLab;
     final profile = state.activeProfile;
     final effectiveSpeed =
         (profile.speed * lab.speed * lab.fxSpeedMultiplier).clamp(0.5, 2.0);
-
-    try {
-      await (player.platform as dynamic).setProperty(
-        'audio-pitch-correction',
-        lab.pitchCorrectionEnabled ? 'yes' : 'no',
-      );
-    } catch (_) {}
-    try {
-      await player.setRate(effectiveSpeed);
-    } catch (_) {}
-
     final af = lab.isModified ? lab.buildMpvFilter() : profile.mpvAudioFilter;
+    final pitchRatio = lab.pitchRatio;
+    final pitchCorr = lab.pitchCorrectionEnabled;
+
+    if (force || _lastAppliedPitchCorr != pitchCorr) {
+      _lastAppliedPitchCorr = pitchCorr;
+      try {
+        await (player.platform as dynamic).setProperty(
+          'audio-pitch-correction',
+          pitchCorr ? 'yes' : 'no',
+        );
+      } catch (_) {}
+    }
+
+    if (force ||
+        _lastAppliedRate == null ||
+        (effectiveSpeed - _lastAppliedRate!).abs() > 0.005) {
+      _lastAppliedRate = effectiveSpeed;
+      try {
+        await player.setRate(effectiveSpeed);
+      } catch (_) {}
+    }
+
+    final afChanged = force || af != _lastAppliedAf;
+    final pitchChanged = force ||
+        _lastAppliedPitch == null ||
+        (pitchRatio - _lastAppliedPitch!).abs() > 0.002;
+
+    if (!afChanged && !pitchChanged) return;
+    _lastAppliedAf = af;
+    _lastAppliedPitch = pitchRatio;
+
     if (lab.pitchSemitones.abs() >= 0.05) {
       try {
         await (player.platform as dynamic).setProperty('af', '');
       } catch (_) {}
       try {
-        await player.setPitch(lab.pitchRatio);
+        await player.setPitch(pitchRatio);
       } catch (_) {}
       if (af.isNotEmpty) {
         try {
@@ -542,12 +665,16 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         } catch (_) {}
       }
     } else {
-      try {
-        await player.setPitch(1.0);
-      } catch (_) {}
-      try {
-        await (player.platform as dynamic).setProperty('af', af);
-      } catch (_) {}
+      if (pitchChanged) {
+        try {
+          await player.setPitch(1.0);
+        } catch (_) {}
+      }
+      if (afChanged || pitchChanged) {
+        try {
+          await (player.platform as dynamic).setProperty('af', af);
+        } catch (_) {}
+      }
     }
   }
 
@@ -557,9 +684,35 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     await _applyAudioDsp();
   }
 
-  void toggleSmartRadio() {
-    state = state.copyWith(smartRadioEnabled: !state.smartRadioEnabled);
-    _maybeTriggerSmartRadio();
+  Future<void> toggleSmartRadio() async {
+    final nextVal = !state.smartRadioEnabled;
+    state = state.copyWith(smartRadioEnabled: nextVal);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('yoin_smart_radio_v1', nextVal);
+    if (nextVal) unawaited(_maybeTriggerSmartRadio());
+  }
+
+  Future<void> toggleAutoFetchOnlineMeta() async {
+    final nextVal = !state.autoFetchOnlineMeta;
+    state = state.copyWith(autoFetchOnlineMeta: nextVal);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('yoin_auto_fetch_meta_v1', nextVal);
+  }
+
+  YoinTrack? _findOfflineMatch(YoinTrack track) {
+    if (!track.isStream || _knownLocalLibrary.isEmpty) return null;
+    final targetTitle =
+        MediaNameCleaner.parse(track.title).title.toLowerCase().trim();
+    if (targetTitle.length < 3) return null;
+    for (final local in _knownLocalLibrary) {
+      if (local.isStream || local.isVideo) continue;
+      final localTitle =
+          MediaNameCleaner.parse(local.title).title.toLowerCase().trim();
+      if (localTitle == targetTitle && File(local.path).existsSync()) {
+        return local;
+      }
+    }
+    return null;
   }
 
   Future<void> _maybeTriggerSmartRadio() async {
@@ -571,21 +724,45 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _fetchingRadio = true;
     try {
       final exclude = state.queue.map((t) => t.path).toSet();
+
+      // Offline tracks stay 100% local — never pull from YT Music
+      if (!track.isStream) {
+        final pool = _knownLocalLibrary
+            .where((t) => !t.isVideo && !t.isStream && !exclude.contains(t.path))
+            .toList();
+        if (pool.isEmpty) return;
+        pool.shuffle(_rng);
+        final curArtist =
+            MediaNameCleaner.parse(track.title).artist?.toLowerCase();
+        pool.sort((a, b) {
+          int score(YoinTrack t) {
+            var s = 0;
+            if (t.folderPath == track.folderPath) s += 2;
+            if (curArtist != null &&
+                MediaNameCleaner.parse(t.title).artist?.toLowerCase() ==
+                    curArtist) {
+              s += 3;
+            }
+            return s;
+          }
+
+          return score(b).compareTo(score(a));
+        });
+        final localAdds = pool.take(8).toList();
+        if (localAdds.isNotEmpty) {
+          state = state.copyWith(queue: [...state.queue, ...localAdds]);
+        }
+        return;
+      }
+
+      // Only query YT Music radio when playing an online stream
       final additions = await SpotifyYouTubeBridge.fetchSmartRadioTracks(
         seed: track,
         localLibrary: _knownLocalLibrary,
         excludePaths: exclude,
       );
       if (additions.isNotEmpty) {
-        final updated = [...state.queue, ...additions];
-        if (!_isHybridQueue && additions.any((t) => t.isStream)) {
-          _isHybridQueue = true;
-        } else if (!_isHybridQueue && !_pendingSessionRestore) {
-          for (final t in additions) {
-            await player.add(Media(t.path));
-          }
-        }
-        state = state.copyWith(queue: updated);
+        state = state.copyWith(queue: [...state.queue, ...additions]);
       }
     } finally {
       _fetchingRadio = false;
@@ -610,12 +787,12 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     final track = state.currentTrack;
     if (track == null) return;
     final ov = await YoinDb.getOverride(track.path);
-    final art = await _loadAlbumCoverOverride(track) ??
-        await ThumbnailCache.getThumbnail(
+    final art = await ThumbnailCache.getThumbnail(
           track,
           maxSize: 600,
           autoFetchOnline: false,
-        );
+        ) ??
+        await _loadAlbumCoverOverride(track);
     final palette = await ColorExtractor.extractPalette(art);
     state = state.copyWith(
       activeOverride: ov,
@@ -629,6 +806,10 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       art,
       titleOverride: ov?.customTitle,
       artistOverride: ov?.customArtist,
+      durationOverride: durationNotifier.value > Duration.zero
+          ? durationNotifier.value
+          : null,
+      queueIndex: state.currentIndex,
     );
     _syncHomeWidget(forceArt: true);
   }
@@ -653,6 +834,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       final sec = _pendingStatSeconds;
       _pendingStatSeconds = 0;
       unawaited(YoinDb.recordListen(track: track, addSeconds: sec));
+      unawaited(PlayStatsStore.record(track: track, addSeconds: sec));
     }
   }
 
@@ -677,7 +859,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     if (state.currentTrack?.folderPath == folderPath) {
       state = state.copyWith(activeProfile: profile, isShuffle: profile.shuffle);
       await _applyAudioDsp();
-      await player.setShuffle(profile.shuffle);
     }
   }
 
@@ -719,18 +900,21 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       lyricsOffsetMs: lrcOffset,
     );
     await _applyAudioDsp();
-    if (!_pendingSessionRestore && state.highlightsMode && hl != null && hl.isValid) {
+    if (!_pendingSessionRestore &&
+        state.highlightsMode &&
+        hl != null &&
+        hl.isValid) {
       unawaited(Future<void>.delayed(const Duration(milliseconds: 220), () {
         if (state.currentTrack?.path == track.path) seek(hl.start);
       }));
     }
 
-    final artBytes = await _loadAlbumCoverOverride(track) ??
-        await ThumbnailCache.getThumbnail(
+    final artBytes = await ThumbnailCache.getThumbnail(
           track,
           maxSize: 600,
           autoFetchOnline: false,
-        );
+        ) ??
+        await _loadAlbumCoverOverride(track);
     if (_loadedTrackPath != track.path) return;
 
     final palette = await ColorExtractor.extractPalette(artBytes);
@@ -750,16 +934,156 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       artBytes,
       titleOverride: ov?.customTitle,
       artistOverride: ov?.customArtist,
+      durationOverride: durationNotifier.value > Duration.zero
+          ? durationNotifier.value
+          : null,
+      queueIndex: state.currentIndex,
     );
     _syncHomeWidget(forceArt: true);
     _persistSession();
 
-    if (artBytes == null && !track.isVideo) {
-      unawaited(fetchCoverOnline(forceRetry: false));
+    if (state.autoFetchOnlineMeta || track.isStream) {
+      if (artBytes == null && !track.isVideo) {
+        unawaited(fetchCoverOnline(forceRetry: false));
+      }
+      if (localLyrics.isEmpty) {
+        unawaited(fetchLyricsOnline(forceRetry: false));
+      }
     }
-    if (localLyrics.isEmpty) {
-      unawaited(fetchLyricsOnline(forceRetry: false));
+  }
+
+  /// Opens strictly ONE track in mpv (PlaylistMode.none) so mpv can never skip ahead.
+  Future<void> _openTrackForGeneration({
+    required int index,
+    required int gen,
+    Duration? startPosition,
+    bool autoPlay = true,
+  }) async {
+    if (index < 0 || index >= state.queue.length) return;
+    if (gen != _playGeneration) return;
+
+    _openingTrack = true;
+    _armedForCompletion = false;
+    _armNavigationGrace(1000);
+    _pendingSessionRestore = false;
+    _pausedByTransientFocus = false;
+    _deckBActive = false;
+    _deckBTargetIndex = null;
+    _loadedTrackPath = null;
+    positionNotifier.value = startPosition ?? Duration.zero;
+    durationNotifier.value = Duration.zero;
+
+    try {
+      await _deckB.stop();
+      await player.setVolume(_isDucked ? 28.0 : 100.0);
+      if (autoPlay) await YoinAudioFocusBridge.requestFocus();
+      if (gen != _playGeneration) return;
+
+      final rawTrack = state.queue[index];
+      final localMatch = _findOfflineMatch(rawTrack);
+      final track = localMatch ?? rawTrack;
+      String playable = track.path;
+      var cachedHit = false;
+
+      if (track.isStream) {
+        final cachedPath = await StreamCache.getCachedPath(track.path);
+        if (gen != _playGeneration) return;
+        if (cachedPath != null) {
+          playable = cachedPath;
+          cachedHit = true;
+        }
+      }
+
+      state = state.copyWith(
+        currentIndex: index,
+        videoMode: track.isVideo ? state.videoMode : false,
+        isResolvingStream: track.isStream && !cachedHit,
+        isCurrentStreamCached: cachedHit,
+      );
+
+      unawaited(_onTrackActivated(track));
+
+      if (track.isStream && !cachedHit) {
+        final resolved =
+            await SpotifyYouTubeBridge.resolveAudioStreamUrl(track);
+        if (gen != _playGeneration) return;
+        state = state.copyWith(isResolvingStream: false);
+        if (resolved == null) return;
+        playable = resolved;
+
+        unawaited(
+          StreamCache.cacheInBackground(track.path, resolved).then((saved) {
+            if (saved != null && state.currentTrack?.path == track.path) {
+              state = state.copyWith(isCurrentStreamCached: true);
+            }
+          }),
+        );
+      }
+
+      if (gen != _playGeneration) return;
+
+      _stallWatchdog?.cancel();
+      final media = track.isStream && !cachedHit
+          ? Media(
+              playable,
+              httpHeaders: const {
+                'User-Agent':
+                    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+              },
+            )
+          : Media(playable);
+
+      await player.open(media, play: autoPlay);
+      if (gen != _playGeneration) return;
+
+      await _applyAudioDsp();
+      if (autoPlay && startPosition == null) {
+        _armStallWatchdog(gen, media);
+      }
+
+      if (startPosition != null && startPosition > Duration.zero) {
+        try {
+          await player.stream.duration
+              .firstWhere((d) => d > Duration.zero)
+              .timeout(const Duration(seconds: 3));
+          if (gen == _playGeneration) {
+            await player.seek(startPosition);
+          }
+        } catch (_) {}
+      }
+
+      if (gen == _playGeneration) {
+        unawaited(_maybeTriggerSmartRadio());
+      }
+    } finally {
+      if (gen == _playGeneration) {
+        _openingTrack = false;
+      }
     }
+  }
+
+  /// Auto-recovers if Android AudioTrack/Bluetooth or a SoundLab filter stalls mpv at 00:00.
+  void _armStallWatchdog(int gen, Media media) {
+    _stallWatchdog?.cancel();
+    _stallWatchdog = Timer(const Duration(milliseconds: 2200), () {
+      if (gen != _playGeneration || _openingTrack || !state.isPlaying) return;
+      if (positionNotifier.value.inMilliseconds >= 150) return;
+
+      debugPrint('[YOIN] Stalled at 00:00 — clearing DSP filter & retrying open');
+      _lastAppliedAf = '';
+      _lastAppliedRate = 1.0;
+      _lastAppliedPitch = 1.0;
+      unawaited(() async {
+        try {
+          await (player.platform as dynamic).setProperty('af', '');
+          await player.setPitch(1.0);
+          await player.setRate(1.0);
+          await player.open(media, play: true);
+        } catch (e) {
+          debugPrint('[YOIN] Stall recovery error: $e');
+        }
+      }());
+    });
   }
 
   Future<void> playTracks(
@@ -768,34 +1092,14 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     Duration? startPosition,
   }) async {
     if (tracks.isEmpty) return;
-    _pendingSessionRestore = false;
-    _pausedByTransientFocus = false;
-    _deckBActive = false;
-    _deckBTargetIndex = null;
-    await _deckB.stop();
-    await player.setVolume(_isDucked ? 28.0 : 100.0);
-    await YoinAudioFocusBridge.requestFocus();
-
     final safeIdx = startIndex.clamp(0, tracks.length - 1);
     final target = tracks[safeIdx];
-    _isHybridQueue = tracks.any((t) => t.isStream);
-    _loadedTrackPath = null;
-    positionNotifier.value = startPosition ?? Duration.zero;
-    durationNotifier.value = Duration.zero;
+    final profile = target.isStream
+        ? const FolderProfile()
+        : await FolderProfileStore.get(target.folderPath);
 
-    if (_isHybridQueue) {
-      state = state.copyWith(
-        queue: tracks,
-        currentIndex: safeIdx,
-        videoMode: target.isVideo,
-      );
-      await _playSingleHybridIndex(safeIdx, startPosition: startPosition);
-      return;
-    }
-
-    final profile = await FolderProfileStore.get(target.folderPath);
     state = state.copyWith(
-      queue: tracks,
+      queue: List<YoinTrack>.from(tracks),
       currentIndex: safeIdx,
       videoMode: target.isVideo,
       isShuffle: profile.shuffle,
@@ -803,135 +1107,21 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       isResolvingStream: false,
     );
 
-    await player.open(
-      Playlist(
-        tracks.map((t) => Media(t.path)).toList(),
-        index: safeIdx,
-      ),
+    await _openTrackForGeneration(
+      index: safeIdx,
+      gen: ++_playGeneration,
+      startPosition: startPosition,
+      autoPlay: true,
     );
-    await player.setPlaylistMode(state.repeatMode);
-    await player.setShuffle(profile.shuffle);
-    await _applyAudioDsp();
-
-    if (startPosition != null && startPosition > Duration.zero) {
-      try {
-        await player.stream.duration
-            .firstWhere((d) => d > Duration.zero)
-            .timeout(const Duration(seconds: 2));
-        await player.seek(startPosition);
-      } catch (_) {}
-    }
-
-    _onTrackActivated(target);
-    _maybeTriggerSmartRadio();
-  }
-
-  Future<void> _playSingleHybridIndex(
-    int index, {
-    Duration? startPosition,
-  }) async {
-    if (index < 0 || index >= state.queue.length) return;
-    final track = state.queue[index];
-    _loadedTrackPath = null;
-    positionNotifier.value = startPosition ?? Duration.zero;
-
-    String? playable = track.path;
-    var cachedHit = false;
-
-    if (track.isStream) {
-      final cachedPath = await StreamCache.getCachedPath(track.path);
-      if (cachedPath != null) {
-        playable = cachedPath;
-        cachedHit = true;
-      }
-    }
-
-    state = state.copyWith(
-      currentIndex: index,
-      videoMode: track.isVideo,
-      isResolvingStream: track.isStream && !cachedHit,
-      isCurrentStreamCached: cachedHit,
-    );
-
-    unawaited(_onTrackActivated(track));
-
-    if (track.isStream && !cachedHit) {
-      final resolved = await SpotifyYouTubeBridge.resolveAudioStreamUrl(track);
-      if (state.currentIndex != index) return;
-      state = state.copyWith(isResolvingStream: false);
-      if (resolved == null) return;
-      playable = resolved;
-
-      unawaited(
-        StreamCache.cacheInBackground(track.path, resolved).then((saved) {
-          if (saved != null && state.currentTrack?.path == track.path) {
-            state = state.copyWith(isCurrentStreamCached: true);
-          }
-        }),
-      );
-    }
-
-    await player.open(
-      track.isStream && !cachedHit
-          ? Media(
-              playable,
-              httpHeaders: const {
-                'User-Agent':
-                    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
-              },
-            )
-          : Media(playable),
-    );
-    await player.setPlaylistMode(PlaylistMode.none);
-    await _applyAudioDsp();
-    if (startPosition != null && startPosition > Duration.zero) {
-      try {
-        await player.stream.duration
-            .firstWhere((d) => d > Duration.zero)
-            .timeout(const Duration(seconds: 3));
-        await player.seek(startPosition);
-      } catch (_) {}
-    }
-    _maybeTriggerSmartRadio();
-  }
-
-  Future<void> _advanceHybridQueue() async {
-    if (state.queue.isEmpty) return;
-    if (state.repeatMode == PlaylistMode.single) {
-      await _playSingleHybridIndex(state.currentIndex);
-      return;
-    }
-    var nextIdx = state.currentIndex + 1;
-    if (nextIdx >= state.queue.length) {
-      if (state.smartRadioEnabled) {
-        await _maybeTriggerSmartRadio();
-      }
-      if (nextIdx >= state.queue.length) {
-        if (state.repeatMode == PlaylistMode.loop) {
-          nextIdx = 0;
-        } else {
-          return;
-        }
-      }
-    }
-    await _playSingleHybridIndex(nextIdx);
   }
 
   Future<void> jumpToQueueIndex(int index) async {
     if (index < 0 || index >= state.queue.length) return;
-    if (_pendingSessionRestore) {
-      await playTracks(state.queue, startIndex: index);
-      return;
-    }
-    _deckBActive = false;
-    _deckBTargetIndex = null;
-    await _deckB.stop();
-    await player.setVolume(_isDucked ? 28.0 : 100.0);
-    if (_isHybridQueue) {
-      await _playSingleHybridIndex(index);
-    } else {
-      await player.jump(index);
-    }
+    await _openTrackForGeneration(
+      index: index,
+      gen: ++_playGeneration,
+      autoPlay: true,
+    );
   }
 
   Future<void> playNext(YoinTrack track) async {
@@ -941,14 +1131,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     }
     final insertAt = (state.currentIndex + 1).clamp(0, state.queue.length);
     final updated = List<YoinTrack>.from(state.queue)..insert(insertAt, track);
-    if (track.isStream) {
-      _isHybridQueue = true;
-    } else if (!_isHybridQueue && !_pendingSessionRestore) {
-      await player.add(Media(track.path));
-      try {
-        await player.move(updated.length - 1, insertAt);
-      } catch (_) {}
-    }
     state = state.copyWith(queue: updated);
     _persistSession();
   }
@@ -958,24 +1140,38 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       await playTracks([track]);
       return;
     }
-    final updated = [...state.queue, track];
-    if (track.isStream) {
-      _isHybridQueue = true;
-    } else if (!_isHybridQueue && !_pendingSessionRestore) {
-      await player.add(Media(track.path));
-    }
-    state = state.copyWith(queue: updated);
+    state = state.copyWith(queue: [...state.queue, track]);
     _persistSession();
   }
 
   Future<void> toggleFavoriteCurrent() async {
     final track = state.currentTrack;
     if (track == null) return;
+    await toggleFavoriteTrack(track);
+  }
+
+  Future<bool> toggleFavoriteTrack(YoinTrack track) async {
     final nowFav = await YoinDb.toggleFavorite(track);
     if (state.currentTrack?.path == track.path) {
       state = state.copyWith(isFavorite: nowFav);
       _syncHomeWidget();
     }
+    return nowFav;
+  }
+
+  Future<void> _fadeOutAndPauseForSleep() async {
+    if (!state.isPlaying) return;
+    const steps = 16;
+    for (var i = steps - 1; i >= 0; i--) {
+      if (!state.isPlaying) {
+        await player.setVolume(_isDucked ? 28.0 : 100.0);
+        return;
+      }
+      await player.setVolume((i / steps) * 100.0);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    await pause(userInitiated: true);
+    await player.setVolume(_isDucked ? 28.0 : 100.0);
   }
 
   Future<void> saveSyncedLyrics(List<LyricLine> lines) async {
@@ -996,20 +1192,62 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     if (track == null || state.isFetchingLyrics) return;
     final targetPath = track.path;
     state = state.copyWith(isFetchingLyrics: true);
+    if (forceRetry) {
+      await LyricsEngine.clearCachedLyrics(targetPath);
+    }
 
-    final queryName = track.artistOverride != null
-        ? '${track.artistOverride} - ${track.title}'
-        : track.title;
+    final liveTags = (!track.isStream && !track.isVideo)
+        ? EmbeddedTagReader.readSync(track.path)
+        : EmbeddedAudioTags.empty;
+    final effectiveArtist = state.activeOverride?.customArtist ??
+        track.artistOverride ??
+        liveTags.bestArtist;
+    final cleanTitle = state.activeOverride?.customTitle ??
+        ((liveTags.title != null && liveTags.title!.isNotEmpty)
+            ? MediaNameCleaner.parse(liveTags.title!).title
+            : (effectiveArtist != null
+                ? MediaNameCleaner.parse(track.title).title
+                : track.title));
+    final queryName =
+        (effectiveArtist != null && effectiveArtist.isNotEmpty)
+            ? '$effectiveArtist - $cleanTitle'
+            : cleanTitle;
 
     final ytId = targetPath.startsWith('yoin_stream://yt/')
         ? targetPath.substring('yoin_stream://yt/'.length)
         : null;
 
+    var dur = durationNotifier.value;
+    if (dur <= Duration.zero) {
+      try {
+        dur = await player.stream.duration
+            .firstWhere((d) => d > Duration.zero)
+            .timeout(const Duration(milliseconds: 1500));
+      } catch (_) {}
+    }
+    if (state.currentTrack?.path != targetPath) return;
+
+    // Wait briefly for mpv to report true duration so LRCLIB matches the exact cut/version
+    Duration? resolvedDur = durationNotifier.value.inSeconds > 0
+        ? durationNotifier.value
+        : dur;
+    if (resolvedDur.inSeconds <= 0) {
+      for (var w = 0; w < 16; w++) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        if (state.currentTrack?.path != targetPath) return;
+        final d = durationNotifier.value;
+        if (d.inSeconds > 0) {
+          resolvedDur = d;
+          break;
+        }
+      }
+    }
+
     final fetched = await LyricsEngine.fetchAndCacheBestLyrics(
       mediaPath: targetPath,
       rawTitle: queryName,
       ytVideoId: ytId,
-      duration: durationNotifier.value,
+      duration: resolvedDur,
       forceRetry: forceRetry,
     );
 
@@ -1042,7 +1280,16 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         shaderColors: palette,
         isFetchingCover: false,
       );
-      await _audioHandler?.updateMetadata(track, bytes);
+      await _audioHandler?.updateMetadata(
+        track,
+        bytes,
+        titleOverride: state.activeOverride?.customTitle,
+        artistOverride: state.activeOverride?.customArtist,
+        durationOverride: durationNotifier.value > Duration.zero
+            ? durationNotifier.value
+            : null,
+        queueIndex: state.currentIndex,
+      );
       _syncHomeWidget(forceArt: true);
     } else {
       state = state.copyWith(isFetchingCover: false);
@@ -1080,7 +1327,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       if (hl != null && hl.isValid && pos >= hl.end) {
         _highlightAdvancing = true;
         unawaited(next().whenComplete(() {
-          Future<void>.delayed(const Duration(milliseconds: 400), () {
+          Future<void>.delayed(const Duration(milliseconds: 500), () {
             _highlightAdvancing = false;
           });
         }));
@@ -1140,7 +1387,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       if (rem == null || rem <= const Duration(seconds: 1)) {
         timer.cancel();
         state = state.copyWith(clearSleep: true);
-        unawaited(pause(userInitiated: true));
+        unawaited(_fadeOutAndPauseForSleep());
       } else {
         state = state.copyWith(
           sleepRemaining: rem - const Duration(seconds: 1),
@@ -1152,10 +1399,11 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   Future<void> play() async {
     if (_pendingSessionRestore && state.queue.isNotEmpty) {
       final pos = _pendingRestorePos;
-      await playTracks(
-        state.queue,
-        startIndex: state.currentIndex,
+      await _openTrackForGeneration(
+        index: state.currentIndex,
+        gen: ++_playGeneration,
         startPosition: pos,
+        autoPlay: true,
       );
       return;
     }
@@ -1165,6 +1413,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   }
 
   Future<void> pause({bool userInitiated = true}) async {
+    _stallWatchdog?.cancel();
     if (userInitiated) _pausedByTransientFocus = false;
     if (_deckBActive) {
       await _deckB.pause();
@@ -1180,63 +1429,63 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     }
   }
 
+  /// Advances strictly 1 track (420ms debounce + single-media open).
   Future<void> next() async {
     if (state.queue.isEmpty) return;
-    if (_pendingSessionRestore) {
-      final nextIdx = (state.currentIndex + 1) % state.queue.length;
-      await playTracks(state.queue, startIndex: nextIdx);
-      return;
-    }
-    _deckBActive = false;
-    _deckBTargetIndex = null;
-    await _deckB.stop();
-    await player.setVolume(_isDucked ? 28.0 : 100.0);
-    if (_isHybridQueue) {
-      await _advanceHybridQueue();
-    } else {
-      await player.next();
-    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if ((nowMs - _lastManualNavMs) < 420) return;
+    _lastManualNavMs = nowMs;
+
+    final targetIdx = _computeNextIndex(isManual: true);
+    if (targetIdx == null) return;
+    await jumpToQueueIndex(targetIdx);
   }
 
+  /// Moves strictly 1 track back (420ms debounce + single-media open).
   Future<void> previous() async {
     if (state.queue.isEmpty) return;
-    if (_pendingSessionRestore) {
-      final prevIdx = (state.currentIndex - 1) >= 0
-          ? state.currentIndex - 1
-          : state.queue.length - 1;
-      await playTracks(state.queue, startIndex: prevIdx);
-      return;
-    }
-    _deckBActive = false;
-    _deckBTargetIndex = null;
-    await _deckB.stop();
-    await player.setVolume(_isDucked ? 28.0 : 100.0);
-    if (_isHybridQueue) {
-      final prevIdx = (state.currentIndex - 1) >= 0
-          ? state.currentIndex - 1
-          : state.queue.length - 1;
-      await _playSingleHybridIndex(prevIdx);
-    } else {
-      await player.previous();
-    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if ((nowMs - _lastManualNavMs) < 420) return;
+    _lastManualNavMs = nowMs;
+
+    final prevIdx = (state.currentIndex - 1) >= 0
+        ? state.currentIndex - 1
+        : state.queue.length - 1;
+    await jumpToQueueIndex(prevIdx);
   }
 
   Future<void> seek(Duration pos) async {
-    positionNotifier.value = pos;
+    final durMs = durationNotifier.value.inMilliseconds;
+    var clampedMs = pos.inMilliseconds;
+    if (clampedMs < 0) clampedMs = 0;
+    if (durMs > 2000 && clampedMs > durMs - 400) {
+      clampedMs = durMs - 400;
+    }
+    final safePos = Duration(milliseconds: clampedMs);
+
+    _armNavigationGrace(700);
+    if (_deckBActive) {
+      _deckBActive = false;
+      _deckBTargetIndex = null;
+      unawaited(_deckB.stop());
+      unawaited(player.setVolume(_isDucked ? 28.0 : 100.0));
+    }
+    positionNotifier.value = safePos;
     if (_pendingSessionRestore) {
-      _pendingRestorePos = pos;
+      _pendingRestorePos = safePos;
       return;
     }
-    await player.seek(pos);
+    await player.seek(safePos);
   }
 
   Future<void> setTemporarySpeed(double rate) async {
+    _lastAppliedRate = rate;
     try {
       await player.setRate(rate);
     } catch (_) {}
   }
 
-  Future<void> restoreConfiguredSpeed() => _applyAudioDsp();
+  Future<void> restoreConfiguredSpeed() => _applyAudioDsp(force: true);
 
   void toggleVideoMode() {
     if (state.currentTrack?.isVideo != true) return;
@@ -1244,11 +1493,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   }
 
   Future<void> toggleShuffle() async {
-    final nextVal = !state.isShuffle;
-    if (!_isHybridQueue && !_pendingSessionRestore) {
-      await player.setShuffle(nextVal);
-    }
-    state = state.copyWith(isShuffle: nextVal);
+    state = state.copyWith(isShuffle: !state.isShuffle);
     _persistSession();
   }
 
@@ -1258,9 +1503,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       PlaylistMode.loop => PlaylistMode.single,
       PlaylistMode.single => PlaylistMode.none,
     };
-    if (!_isHybridQueue && !_pendingSessionRestore) {
-      await player.setPlaylistMode(nextMode);
-    }
     state = state.copyWith(repeatMode: nextMode);
     _persistSession();
   }
@@ -1306,11 +1548,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       curIdx += 1;
     }
 
-    if (!_isHybridQueue && !_pendingSessionRestore) {
-      try {
-        await player.move(oldIndex, target);
-      } catch (_) {}
-    }
     state = state.copyWith(queue: updated, currentIndex: curIdx);
     _persistSession();
   }
@@ -1318,8 +1555,11 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   Future<void> removeFromQueue(int index) async {
     if (index < 0 || index >= state.queue.length) return;
     if (state.queue.length == 1) {
+      _playGeneration++;
+      _armedForCompletion = false;
       await player.stop();
-      state = state.copyWith(queue: const [], currentIndex: -1, isPlaying: false);
+      state =
+          state.copyWith(queue: const [], currentIndex: -1, isPlaying: false);
       return;
     }
 
@@ -1333,11 +1573,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     }
 
     if (index < curIdx) curIdx -= 1;
-    if (!_isHybridQueue && !_pendingSessionRestore) {
-      try {
-        await player.remove(index);
-      } catch (_) {}
-    }
     state = state.copyWith(queue: updated, currentIndex: curIdx);
     _persistSession();
   }
@@ -1350,6 +1585,14 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     await LyricsOffsetStore.setOffsetMs(track.path, nextVal);
   }
 
+  Future<void> setLyricsOffsetMs(int offsetMs) async {
+    final track = state.currentTrack;
+    if (track == null) return;
+    final clamped = offsetMs.clamp(-15000, 15000);
+    state = state.copyWith(lyricsOffsetMs: clamped);
+    await LyricsOffsetStore.setOffsetMs(track.path, clamped);
+  }
+
   Future<void> resetLyricsOffset() async {
     final track = state.currentTrack;
     if (track == null) return;
@@ -1357,20 +1600,52 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     await LyricsOffsetStore.setOffsetMs(track.path, 0);
   }
 
+  Future<void> applyPickedLyrics(LyricSearchCandidate candidate) async {
+    final track = state.currentTrack;
+    if (track == null) return;
+    final res = await LyricsEngine.applyCandidate(
+      mediaPath: track.path,
+      candidate: candidate,
+    );
+    if (state.currentTrack?.path != track.path) return;
+    state = state.copyWith(
+      lyrics: res.lines,
+      lyricsSynced: res.isSynced,
+      isFetchingLyrics: false,
+      lyricsOffsetMs: 0,
+    );
+    await LyricsOffsetStore.setOffsetMs(track.path, 0);
+  }
+
+  Future<void> clearCurrentLyrics() async {
+    final track = state.currentTrack;
+    if (track == null) return;
+    await LyricsEngine.clearCachedLyrics(track.path);
+    if (state.currentTrack?.path != track.path) return;
+    state = state.copyWith(
+      lyrics: const [],
+      lyricsSynced: false,
+      isFetchingLyrics: false,
+    );
+  }
+
   Future<void> clearUpcomingQueue() async {
     final cur = state.currentTrack;
     if (cur == null || state.queue.length <= 1) return;
-    final curIdx = state.currentIndex;
-    if (!_isHybridQueue && !_pendingSessionRestore) {
-      for (var i = state.queue.length - 1; i > curIdx; i--) {
-        try {
-          await player.remove(i);
-        } catch (_) {}
-      }
-    }
-    final kept = state.queue.sublist(0, curIdx + 1);
+    final kept = state.queue.sublist(0, state.currentIndex + 1);
     state = state.copyWith(queue: kept);
     _persistSession();
+  }
+
+  void _syncGlobalShake(ShakeConfig cfg) {
+    _globalShakeSub?.cancel();
+    _globalShakeSub = null;
+    if (!cfg.globalShakeEnabled) return;
+    _globalShakeSub = YoinShakeBridge.shakeStream(cfg.sensitivity).listen((_) {
+      if (!YoinShakeBridge.driveModeOpen && state.isPlaying) {
+        unawaited(next());
+      }
+    });
   }
 }
 

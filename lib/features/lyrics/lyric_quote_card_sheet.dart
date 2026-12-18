@@ -176,6 +176,8 @@ class _LyricQuoteCardSheetState extends ConsumerState<LyricQuoteCardSheet> {
                   (YoinSkin.hifi, 'HI-FI'),
                   (YoinSkin.editorial, 'LUX'),
                   (YoinSkin.monolith, 'MONO'),
+                  (YoinSkin.cyber, 'CYBER'),
+                  (YoinSkin.warm, 'WARM'),
                 ])
                   Padding(
                     padding: const EdgeInsets.only(left: 6),

@@ -465,25 +465,40 @@ class SpotifyYouTubeBridge {
     }
   }
 
-  static Future<String?> resolveAudioStreamUrl(YoinTrack track) async {
+  static void invalidateUrlCache(String trackPath) {
+    _resolvedUrlCache.remove(trackPath);
+  }
+
+  static Future<String?> resolveVideoId(YoinTrack track) async {
+    if (track.path.startsWith('yoin_stream://yt/')) {
+      final id = track.path.substring('yoin_stream://yt/'.length).trim();
+      if (id.isNotEmpty) return id;
+    }
+    final query = track.streamQuery ??
+        '${track.artistOverride ?? ''} ${track.title}'.trim();
+    if (query.isEmpty) return null;
+    var hits = await YtMusicClient.searchSongs(query);
+    if (hits.isEmpty) hits = await _searchYouTubeHtml(query);
+    if (hits.isEmpty) hits = await _searchViaExplode(query);
+    for (final h in hits) {
+      if (h.path.startsWith('yoin_stream://yt/')) {
+        final id = h.path.substring('yoin_stream://yt/'.length).trim();
+        if (id.isNotEmpty) return id;
+      }
+    }
+    return null;
+  }
+
+  static Future<String?> resolveAudioStreamUrl(
+    YoinTrack track, {
+    bool forceRefresh = false,
+  }) async {
     if (!track.isStream) return track.path;
+    if (forceRefresh) _resolvedUrlCache.remove(track.path);
     final cached = _resolvedUrlCache[track.path];
     if (cached != null) return cached;
 
-    String? videoId;
-    if (track.path.startsWith('yoin_stream://yt/')) {
-      videoId = track.path.substring('yoin_stream://yt/'.length);
-    } else {
-      final query = track.streamQuery ??
-          '${track.artistOverride ?? ''} ${track.title}'.trim();
-      var hits = await YtMusicClient.searchSongs(query);
-      if (hits.isEmpty) hits = await _searchYouTubeHtml(query);
-      if (hits.isEmpty) hits = await _searchViaExplode(query);
-      if (hits.isNotEmpty && hits.first.path.startsWith('yoin_stream://yt/')) {
-        videoId = hits.first.path.substring('yoin_stream://yt/'.length);
-      }
-    }
-
+    final videoId = await resolveVideoId(track);
     if (videoId == null || videoId.isEmpty) return null;
 
     final yt = YoutubeExplode();

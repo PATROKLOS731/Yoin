@@ -16,14 +16,43 @@ class MediaNameCleaner {
     caseSensitive: false,
   );
 
+  // Only strip genuine leading track numbers:
+  //   - Explicit separator WITH space:  "01 - Song", "3. Song", "02) Song"
+  //   - Underscore separator:           "07_Song"
+  //   - Zero-padded number:             "01 Song", "01-Song", "01.Song"
+  // Preserves real titles/artists: "7 Rings", "21 Guns", "50 Cent - In Da Club",
+  // "1-800-273-8255", "3-6 Mafia - Stay Fly", "2.0 - Intro".
+  static final _leadingTrackNumberRe = RegExp(
+    r'^(?:\d{1,3}\s*[-.)]+\s+|\d{1,3}_+\s*|0\d{1,2}(?:\s+|[-.)]+\s*))',
+  );
+
+  static final _bracketsRe = RegExp(r'[\(\[\{].*?[\)\]\}]');
+  static final _underscoresRe = RegExp(r'[_]+');
+  static final _pipeTailRe = RegExp(r'\s*\|\s*.*$');
+  static final _spacesRe = RegExp(r'\s+');
+  static final _artistSepRe = RegExp(r'\s+[-\u2013\u2014]\s+');
+  static final _edgeDashRe = RegExp(r'^[-\u2013\u2014\s]+|[-\u2013\u2014\s]+$');
+
+  static final _cache = <String, ParsedTrackName>{};
+  static const _cacheLimit = 4000;
+
   static ParsedTrackName parse(String rawFilename) {
+    final hit = _cache[rawFilename];
+    if (hit != null) return hit;
+    final result = _parse(rawFilename);
+    if (_cache.length >= _cacheLimit) _cache.clear();
+    _cache[rawFilename] = result;
+    return result;
+  }
+
+  static ParsedTrackName _parse(String rawFilename) {
     var clean = rawFilename
-        .replaceAll(RegExp(r'^\d{1,3}[\s._\-]+'), '')
-        .replaceAll(RegExp(r'[\(\[\{].*?[\)\]\}]'), ' ')
-        .replaceAll(RegExp(r'[_]+'), ' ')
+        .replaceAll(_leadingTrackNumberRe, '')
+        .replaceAll(_bracketsRe, ' ')
+        .replaceAll(_underscoresRe, ' ')
         .replaceAll(_noiseRe, ' ')
-        .replaceAll(RegExp(r'\s*\|\s*.*$'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(_pipeTailRe, '')
+        .replaceAll(_spacesRe, ' ')
         .trim();
 
     if (clean.isEmpty) clean = rawFilename.trim();
@@ -31,7 +60,7 @@ class MediaNameCleaner {
     String? artist;
     var title = clean;
 
-    final sep = RegExp(r'\s+[-–—]\s+').firstMatch(clean);
+    final sep = _artistSepRe.firstMatch(clean);
     if (sep != null) {
       final left = clean.substring(0, sep.start).trim();
       final right = clean.substring(sep.end).trim();
@@ -41,14 +70,14 @@ class MediaNameCleaner {
       }
     }
 
-    title = title.replaceAll(RegExp(r'^[-–—\s]+|[-–—\s]+$'), '').trim();
+    title = title.replaceAll(_edgeDashRe, '').trim();
     if (title.isEmpty) title = rawFilename.trim();
 
     final query = artist != null ? '$artist $title' : title;
     return ParsedTrackName(
       title: title,
       artist: artist,
-      searchQuery: query.replaceAll(RegExp(r'\s+'), ' ').trim(),
+      searchQuery: query.replaceAll(_spacesRe, ' ').trim(),
     );
   }
 }

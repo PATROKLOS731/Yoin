@@ -5,6 +5,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'embedded_tag_reader.dart';
 import 'folder_scanner.dart';
 import 'media_name_cleaner.dart';
 
@@ -13,10 +14,12 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
     _subs.addAll([
       _player.stream.playing.listen((_) => _broadcastState()),
       _player.stream.buffering.listen((_) => _broadcastState()),
+      _player.stream.rate.listen((_) => _broadcastState()),
       _player.stream.duration.listen((dur) {
         final cur = mediaItem.value;
         if (cur != null && dur > Duration.zero && cur.duration != dur) {
           mediaItem.add(cur.copyWith(duration: dur));
+          _broadcastState();
         }
       }),
       _player.stream.position.listen((pos) {
@@ -31,6 +34,9 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
   final Player _player;
   final _subs = <StreamSubscription>[];
   int _lastBroadcastPosMs = -2000;
+  int _artSeq = 0;
+  File? _lastArtFile;
+  int? _queueIndex;
 
   // Hooked by YoinPlayerNotifier so earbud & lockscreen taps work on Hybrid + YT Music queues!
   Future<void> Function()? onPlayRequested;
@@ -43,6 +49,7 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
     final playing = _player.state.playing;
     final buffering = _player.state.buffering;
     final pos = _player.state.position;
+    final buf = _player.state.buffer;
     final rate = _player.state.rate;
 
     playbackState.add(
@@ -53,6 +60,10 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
           MediaControl.skipToNext,
         ],
         systemActions: const {
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.stop,
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,
@@ -65,9 +76,30 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
             : AudioProcessingState.ready,
         playing: playing,
         updatePosition: pos,
+        bufferedPosition: buf,
         speed: playing ? rate : 0.0,
+        queueIndex: _queueIndex,
       ),
     );
+  }
+
+  Future<Uri?> _writeFreshArtUri(Uint8List? artBytes) async {
+    if (artBytes == null || artBytes.isEmpty) return null;
+    try {
+      final tmp = await getTemporaryDirectory();
+      final nextFile = File(p.join(tmp.path, 'yoin_notif_art_${++_artSeq}.jpg'));
+      await nextFile.writeAsBytes(artBytes, flush: true);
+      final prev = _lastArtFile;
+      _lastArtFile = nextFile;
+      if (prev != null && prev.path != nextFile.path && prev.existsSync()) {
+        try {
+          prev.deleteSync();
+        } catch (_) {}
+      }
+      return Uri.file(nextFile.path);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> updateMetadata(
@@ -76,25 +108,36 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
     String? titleOverride,
     String? artistOverride,
     Duration? durationOverride,
+    int? queueIndex,
   }) async {
-    Uri? artUri;
-    if (artBytes != null && artBytes.isNotEmpty) {
-      try {
-        final tmp = await getTemporaryDirectory();
-        final file = File(p.join(tmp.path, 'yoin_notif_art.jpg'));
-        await file.writeAsBytes(artBytes, flush: true);
-        artUri = Uri.file(file.path);
-      } catch (_) {}
-    }
+    _queueIndex = queueIndex ?? _queueIndex;
+    final artUri = await _writeFreshArtUri(artBytes);
+
+    final liveTags = (!track.isStream && !track.isVideo)
+        ? EmbeddedTagReader.readSync(track.path)
+        : EmbeddedAudioTags.empty;
 
     final parsed = MediaNameCleaner.parse(track.title);
-    final title = titleOverride ??
-        (track.artistOverride != null ? track.title : parsed.title);
-    final artist =
-        artistOverride ?? track.artistOverride ?? parsed.artist ?? 'Yoin';
+    final title = (titleOverride != null && titleOverride.trim().isNotEmpty)
+        ? titleOverride.trim()
+        : ((liveTags.title != null && liveTags.title!.isNotEmpty)
+            ? MediaNameCleaner.parse(liveTags.title!).title
+            : (track.artistOverride != null ? track.title : parsed.title));
 
-    final dur = durationOverride ??
-        (_player.state.duration > Duration.zero
+    final artist = (artistOverride != null && artistOverride.trim().isNotEmpty)
+        ? artistOverride.trim()
+        : (track.artistOverride ??
+            liveTags.bestArtist ??
+            parsed.artist ??
+            'Yoin');
+
+    final album = (liveTags.album != null && liveTags.album!.isNotEmpty)
+        ? liveTags.album!
+        : p.basename(track.folderPath);
+
+    final dur = (durationOverride != null && durationOverride > Duration.zero)
+        ? durationOverride
+        : (_player.state.duration > Duration.zero
             ? _player.state.duration
             : null);
 
@@ -103,11 +146,12 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
         id: track.path,
         title: title,
         artist: artist,
-        album: p.basename(track.folderPath),
+        album: album,
         duration: dur,
         artUri: artUri,
       ),
     );
+    _lastBroadcastPosMs = _player.state.position.inMilliseconds;
     _broadcastState();
   }
 

@@ -7,7 +7,7 @@ class YoinMarqueeText extends StatefulWidget {
     required this.text,
     required this.style,
     this.velocity = 34.0,
-    this.pauseDuration = const Duration(milliseconds: 1600),
+    this.pauseDuration = const Duration(milliseconds: 2200),
     this.gap = 42.0,
   });
 
@@ -114,7 +114,7 @@ class _YoinMarqueeTextState extends State<YoinMarqueeText> {
               Colors.white,
               Colors.transparent,
             ],
-            stops: [0.0, 0.03, 0.92, 1.0],
+            stops: [0.0, 0.012, 0.93, 1.0],
           ).createShader(bounds),
           blendMode: BlendMode.dstIn,
           child: SingleChildScrollView(

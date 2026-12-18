@@ -8,6 +8,8 @@ import '../../engine/folder_scanner.dart';
 import '../../engine/yoin_db.dart';
 import '../../engine/yoin_player.dart';
 import '../../widgets/track_thumbnail.dart';
+import '../../widgets/yoin_dock_chrome.dart';
+import '../../widgets/yoin_skin_studio.dart';
 
 class LibraryTab extends ConsumerStatefulWidget {
   const LibraryTab({super.key});
@@ -21,10 +23,23 @@ class _LibraryTabState extends ConsumerState<LibraryTab> {
   List<YoinPlaylist> _playlists = [];
   bool _loading = true;
 
+  void _onDbLibraryChanged() {
+    unawaited(_reload());
+  }
+
   @override
   void initState() {
     super.initState();
+    YoinDb.libraryVersion.addListener(_onDbLibraryChanged);
+    YoinDb.overridesVersion.addListener(_onDbLibraryChanged);
     _reload();
+  }
+
+  @override
+  void dispose() {
+    YoinDb.libraryVersion.removeListener(_onDbLibraryChanged);
+    YoinDb.overridesVersion.removeListener(_onDbLibraryChanged);
+    super.dispose();
   }
 
   Future<void> _reload() async {
@@ -117,9 +132,9 @@ class _LibraryTabState extends ConsumerState<LibraryTab> {
                     buildDefaultDragHandles: false,
                     itemCount: tracks.length,
                     proxyDecorator: (child, _, _) => Material(
-                      color: const Color(0xFF171B2C),
-                      elevation: 8,
-                      borderRadius: BorderRadius.circular(12),
+                      color: visual.isMonolith ? Colors.black : (visual.isHifi ? const Color(0xFF232732) : const Color(0xFF171B2C)),
+                      elevation: visual.isMonolith ? 0 : 8,
+                      borderRadius: BorderRadius.circular(visual.isMonolith ? 0 : 12),
                       child: child,
                     ),
                     onReorderItem: (oldIdx, newIdx) async {
@@ -225,92 +240,140 @@ class _LibraryTabState extends ConsumerState<LibraryTab> {
       color: accent,
       onRefresh: _reload,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 185),
+        padding: EdgeInsets.fromLTRB(16, 8, 16, YoinDockMetrics.listBottomPadding(context, hasTrack: playerState.currentTrack != null)),
         children: [
-          // Favorites Hero Card (Skin-Adaptive)
+          // Favorites Hero Card (3-Skin Flagship Architecture)
           GestureDetector(
-            onTap: () => _openTrackList('Favorites', _favorites, visual, accent, isFavorites: true),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: visual.isEditorial
-                  ? BoxDecoration(
-                      borderRadius: BorderRadius.circular(cardR),
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Colors.pinkAccent.withValues(alpha: 0.42),
-                          Colors.deepPurple.withValues(alpha: 0.35),
-                          const Color(0xFF0C0F1C),
+            onTap: () => _openTrackList('Favorites', _favorites, visual, accent,
+                isFavorites: true),
+            child: YoinHardwareDeckFrame(
+              visual: visual,
+              accent: accent,
+              inset: 6,
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: visual.isEditorial
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(cardR),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Colors.pinkAccent.withValues(alpha: 0.38),
+                            accent.withValues(alpha: 0.22),
+                            Colors.white.withValues(alpha: 0.05),
+                          ],
+                        ),
+                        border: Border.all(
+                          color: Colors.pinkAccent.withValues(alpha: 0.45),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.pinkAccent.withValues(alpha: 0.20),
+                            blurRadius: 22,
+                            offset: const Offset(0, 8),
+                          ),
                         ],
+                      )
+                    : yoinSkinSurfaceDecoration(
+                        visual: visual,
+                        accent: accent,
+                        selected: false,
                       ),
-                      border: Border.all(
-                          color: Colors.pinkAccent.withValues(alpha: 0.38)),
-                    )
-                  : YoinTheme.skinCard(
-                      visual,
-                      borderColor: visual.isHifi
-                          ? accent.withValues(alpha: 0.55)
-                          : Colors.white.withValues(alpha: 0.32),
-                    ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: (visual.isEditorial ? Colors.pinkAccent : accent)
-                          .withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(thumbR),
-                      border: visual.isMonolith
-                          ? Border.all(
-                              color: Colors.white.withValues(alpha: 0.3))
-                          : null,
-                    ),
-                    child: Icon(
-                      Icons.favorite_rounded,
-                      color: visual.isEditorial ? Colors.pinkAccent : accent,
-                      size: 28,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
+                  children: [
+                    Stack(
                       children: [
-                        Text(
-                          visual.isMonolith ? 'FAVORITES' : 'Favorites',
-                          style: TextStyle(
-                            fontFamily: visual.isMonolith ? 'monospace' : null,
-                            fontSize: 19,
-                            fontWeight: FontWeight.w900,
+                        Container(
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: visual.isMonolith
+                                ? Colors.white
+                                : (visual.isEditorial
+                                        ? Colors.pinkAccent
+                                        : accent)
+                                    .withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(thumbR),
+                            border: visual.isHifi
+                                ? Border.all(
+                                    color: accent.withValues(alpha: 0.55))
+                                : null,
+                          ),
+                          child: Icon(
+                            Icons.favorite_rounded,
+                            color: visual.isMonolith
+                                ? Colors.black
+                                : (visual.isEditorial
+                                    ? Colors.pinkAccent
+                                    : accent),
+                            size: 26,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${_favorites.length} loved tracks',
-                          style: TextStyle(
-                            fontFamily: isMonoFont ? 'monospace' : null,
-                            fontSize: 11.5,
-                            color: Colors.white.withValues(alpha: 0.72),
+                        if (visual.isMonolith)
+                          Positioned(
+                            top: 4,
+                            right: 4,
+                            child: Container(
+                              width: 6,
+                              height: 6,
+                              color: YoinTheme.monoRed,
+                            ),
                           ),
-                        ),
                       ],
                     ),
-                  ),
-                  if (_favorites.isNotEmpty)
-                    IconButton(
-                      onPressed: () {
-                        HapticFeedback.lightImpact();
-                        notifier.playTracks(_favorites);
-                      },
-                      icon: Icon(
-                        Icons.play_circle_fill_rounded,
-                        color: visual.isHifi ? accent : Colors.white,
-                        size: 38,
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isMonoFont ? 'FAVORITES' : 'Favorites',
+                            style: yoinSkinTitleStyle(
+                              visual: visual,
+                              accent: accent,
+                              fontSize: 18,
+                              active: false,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            visual.isMonolith
+                                ? '[ ${_favorites.length} LOVED TRK ]'
+                                : '${_favorites.length} loved tracks',
+                            style: TextStyle(
+                              fontFamily: isMonoFont ? 'monospace' : null,
+                              fontSize: 11,
+                              color: Colors.white.withValues(alpha: 0.68),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                ],
+                    if (_favorites.isNotEmpty)
+                      GestureDetector(
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          notifier.playTracks(_favorites);
+                        },
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: visual.isMonolith ? Colors.white : accent,
+                            borderRadius: BorderRadius.circular(
+                              visual.isMonolith ? 0 : (visual.isHifi ? 7 : 99),
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
+                            color: Colors.black,
+                            size: 24,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -340,7 +403,7 @@ class _LibraryTabState extends ConsumerState<LibraryTab> {
           if (_playlists.isEmpty)
             Container(
               padding: const EdgeInsets.all(22),
-              decoration: YoinTheme.skinCard(visual),
+              decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
               child: Text(
                 'No custom playlists yet. Tap the Playlist icon in the player or bookmark a Spotify import from Discover!',
                 style: TextStyle(
@@ -369,7 +432,7 @@ class _LibraryTabState extends ConsumerState<LibraryTab> {
                   },
                   child: Container(
                     padding: const EdgeInsets.all(10),
-                    decoration: YoinTheme.skinCard(visual),
+                    decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

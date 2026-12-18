@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/theme/yoin_theme.dart';
+import '../../widgets/yoin_dock_chrome.dart';
+import '../../widgets/yoin_skin_studio.dart';
 import '../../core/theme/yoin_visual_settings.dart';
 import '../../engine/folder_blacklist_store.dart';
 import '../../engine/folder_scanner.dart';
@@ -12,6 +14,9 @@ import '../../engine/yoin_backup_manager.dart';
 import '../../engine/yoin_cache_manager.dart';
 import '../../engine/yoin_player.dart';
 import '../audio/sound_lab_sheet.dart';
+import '../../engine/yoin_shake_bridge.dart';
+import '../library/vibe_mixer_screen.dart';
+import '../player/drive_mode_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({
@@ -22,6 +27,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
     required this.onAutoOrder,
     required this.onRescan,
     required this.onDataChanged,
+    this.embedded = false,
   });
 
   final YoinFolder? currentFolder;
@@ -30,6 +36,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
   final VoidCallback onAutoOrder;
   final VoidCallback onRescan;
   final Future<void> Function() onDataChanged;
+  final bool embedded;
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -43,6 +50,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Set<String> _hiddenPaths = {};
   bool _hideNoisy = false;
+
+  void _safePop() {
+    if (Navigator.canPop(context)) Navigator.pop(context);
+  }
 
   @override
   void initState() {
@@ -145,6 +156,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         await visNotif.setSkin(YoinSkin.editorial);
       } else if (skinName == 'monolith') {
         await visNotif.setSkin(YoinSkin.monolith);
+      } else if (skinName == 'cyber') {
+        await visNotif.setSkin(YoinSkin.cyber);
+      } else if (skinName == 'warm') {
+        await visNotif.setSkin(YoinSkin.warm);
       } else if (skinName == 'hifi') {
         await visNotif.setSkin(YoinSkin.hifi);
       }
@@ -320,6 +335,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final visNotifier = ref.read(yoinVisualSettingsProvider.notifier);
     final playerState = ref.watch(yoinPlayerProvider);
     final playerNotifier = ref.read(yoinPlayerProvider.notifier);
+    final shakeCfg = ref.watch(shakeSettingsProvider);
+    final shakeNotif = ref.read(shakeSettingsProvider.notifier);
 
     final accent = YoinTheme.skinAccent(visual, playerState.shaderColors);
     final isMonoFont = visual.isHifi || visual.isMonolith;
@@ -344,49 +361,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final folder = widget.currentFolder;
 
-    return Scaffold(
-      backgroundColor: bg,
-      body: SafeArea(
-        child: Column(
+    final content = Column(
           children: [
             // Top Header
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 16, 8),
+              padding: EdgeInsets.fromLTRB(widget.embedded ? 16 : 10, 10, 16, 10),
               child: Row(
                 children: [
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
+                  if (!widget.embedded)
+                    IconButton(
+                      onPressed: () => _safePop(),
                     icon: const Icon(Icons.arrow_back_rounded,
                         color: Colors.white),
                   ),
-                  const SizedBox(width: 4),
+                  if (!widget.embedded) const SizedBox(width: 4),
                   Text(
-                    visual.isMonolith ? 'CONTROL CENTER' : 'Control Center',
+                    (visual.isMonolith || visual.isHifi) ? 'SETTINGS' : 'Settings',
                     style: TextStyle(
                       fontFamily: isMonoFont ? 'monospace' : null,
-                      fontSize: 21,
+                      fontSize: visual.isMonolith ? 20 : 23,
                       fontWeight: FontWeight.w900,
                       letterSpacing: visual.isMonolith ? 0.8 : -0.4,
                     ),
                   ),
                   const Spacer(),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: accent.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(ctrlR),
-                      border: Border.all(color: accent.withValues(alpha: 0.55)),
-                    ),
-                    child: Text(
-                      visual.skinShortLabel,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                        color: accent,
-                      ),
-                    ),
+                  YoinSkinModeSwitcher(
+                    visual: visual,
+                    accent: accent,
+                    onCycle: visNotifier.cycleSkin,
                   ),
                 ],
               ),
@@ -401,69 +403,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             // Scrollable Settings Body
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 40),
+                padding: EdgeInsets.fromLTRB(16, 4, 16, widget.embedded ? YoinDockMetrics.listBottomPadding(context, hasTrack: playerState.currentTrack != null) : 40),
                 children: [
                   // 1. APPEARANCE & SKIN ENGINE
                   sectionHeader('SKIN ENGINE & VISUALS'),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: YoinTheme.skinCard(visual),
+                    decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                     child: Column(
                       children: [
-                        Row(
-                          children: [
-                            for (final s in const [
-                              (YoinSkin.hifi, 'HI-FI'),
-                              (YoinSkin.editorial, 'LUX'),
-                              (YoinSkin.monolith, 'MONO'),
-                            ])
-                              Expanded(
-                                child: Padding(
-                                  padding: EdgeInsets.only(
-                                    right: s.$1 == YoinSkin.monolith ? 0 : 8,
-                                  ),
-                                  child: GestureDetector(
-                                    onTap: () {
-                                      HapticFeedback.mediumImpact();
-                                      visNotifier.setSkin(s.$1);
-                                    },
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 180),
-                                      padding: const EdgeInsets.symmetric(
-                                          vertical: 11),
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color: visual.skin == s.$1
-                                            ? accent
-                                            : Colors.white
-                                                .withValues(alpha: 0.06),
-                                        borderRadius:
-                                            BorderRadius.circular(ctrlR),
-                                        border: Border.all(
-                                          color: visual.skin == s.$1
-                                              ? accent
-                                              : Colors.white
-                                                  .withValues(alpha: 0.14),
-                                        ),
-                                      ),
-                                      child: Text(
-                                        s.$2,
-                                        style: TextStyle(
-                                          fontFamily: 'monospace',
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w900,
-                                          color: visual.skin == s.$1
-                                              ? Colors.black
-                                              : Colors.white70,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
+                        YoinSkinGalleryPicker(
+                        visual: visual,
+                        accent: accent,
+                        onSelect: visNotifier.setSkin,
+                      ),
                         const SizedBox(height: 8),
                         SwitchListTile(
                           dense: true,
@@ -489,6 +442,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           activeThumbColor: accent,
                           onChanged: visNotifier.setRingVisualizer,
                         ),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('AMOLED Pure Black Backdrop',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: const Text(
+                              'Pitch-black OLED background when using LUX'),
+                          value: visual.theme == YoinBackdropTheme.amoled,
+                          activeThumbColor: accent,
+                          onChanged: (v) => visNotifier.setTheme(
+                            v ? YoinBackdropTheme.amoled : YoinBackdropTheme.aurora,
+                          ),
+                        ),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Canvas Motion Background',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: const Text(
+                              'Animated full-bleed album motion on player deck'),
+                          value: playerState.canvasMode,
+                          activeThumbColor: accent,
+                          onChanged: (_) => playerNotifier.toggleCanvasMode(),
+                        ),
                       ],
                     ),
                   ),
@@ -497,7 +474,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   sectionHeader('AUDIO & PLAYBACK'),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: YoinTheme.skinCard(visual),
+                    decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -524,6 +501,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             backgroundColor: Colors.transparent,
                             builder: (_) => const SoundLabSheet(),
                           ),
+                        ),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Best Part / Highlights Mode',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: const Text(
+                              'Auto-loop saved track highlights during playback'),
+                          value: playerState.highlightsMode,
+                          activeThumbColor: accent,
+                          onChanged: (_) => playerNotifier.toggleHighlightsMode(),
                         ),
                         const Divider(height: 16),
                         Text(
@@ -587,10 +575,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           title: const Text('Smart Radio Auto-Queue',
                               style: TextStyle(fontWeight: FontWeight.w700)),
                           subtitle: const Text(
-                              'Auto-append similar songs at end of queue'),
+                              'Offline library stays 100% local; YT Music only in Discover'),
                           value: playerState.smartRadioEnabled,
                           activeThumbColor: accent,
                           onChanged: (_) => playerNotifier.toggleSmartRadio(),
+                        ),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Auto-Fetch Covers & Lyrics Online',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: const Text(
+                              'Off by default so offline playback uses zero network data'),
+                          value: playerState.autoFetchOnlineMeta,
+                          activeThumbColor: accent,
+                          onChanged: (_) =>
+                              playerNotifier.toggleAutoFetchOnlineMeta(),
+                        ),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Global Shake-to-Skip',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: Text(
+                              'Shake phone to skip track • Sensitivity: ${shakeCfg.sensitivity.fullLabel}'),
+                          value: shakeCfg.globalShakeEnabled,
+                          activeThumbColor: accent,
+                          onChanged: (v) => shakeNotif.setGlobalShake(v),
+                        ),
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.directions_car_filled_rounded,
+                              color: accent),
+                          title: const Text('Open High-Contrast Drive Mode',
+                              style: TextStyle(fontWeight: FontWeight.w800)),
+                          subtitle: const Text(
+                              'Giant controls, swipe gestures, keep-awake & shake-to-skip'),
+                          trailing: TextButton(
+                            onPressed: () => shakeNotif
+                                .setSensitivity(shakeCfg.sensitivity.next),
+                            child: Text(
+                              shakeCfg.sensitivity.shortLabel,
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.w900,
+                                color: accent,
+                              ),
+                            ),
+                          ),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const DriveModeScreen(),
+                            ),
+                          ),
                         ),
                         SwitchListTile(
                           dense: true,
@@ -613,9 +652,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 14, vertical: 6),
-                    decoration: YoinTheme.skinCard(visual),
+                    decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                     child: Column(
                       children: [
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.auto_awesome_mosaic_rounded,
+                              color: accent),
+                          title: const Text('#Vibe Mixer & Smart Mixes',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                          subtitle: const Text(
+                              'Combine #Vibe tags (AND/OR), On Repeat & Forgotten Gems'),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const VibeMixerScreen(),
+                            ),
+                          ),
+                        ),
                         if (folder != null && folder.tracks.isNotEmpty)
                           ListTile(
                             dense: true,
@@ -630,7 +685,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             onTap: () {
-                              Navigator.pop(context);
+                              _safePop();
                               widget.onAutoOrder();
                             },
                           ),
@@ -645,7 +700,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             subtitle: const Text(
                                 'Send folders from Windows PC over Wi-Fi'),
                             onTap: () {
-                              Navigator.pop(context);
+                              _safePop();
                               widget.onWifiDrop();
                             },
                           ),
@@ -660,7 +715,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             subtitle: Text(
                                 'Batch download art & .lrc for "${YoinTheme.cleanFolderLabel(folder.name)}"'),
                             onTap: () {
-                              Navigator.pop(context);
+                              _safePop();
                               widget.onBatchSync();
                             },
                           ),
@@ -674,7 +729,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           subtitle: const Text(
                               'Refresh SQLite folder index for new files'),
                           onTap: () {
-                            Navigator.pop(context);
+                            _safePop();
                             widget.onRescan();
                           },
                         ),
@@ -723,7 +778,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   sectionHeader('LIVE CACHE MANAGER'),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: YoinTheme.skinCard(visual),
+                    decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                     child: Column(
                       children: [
                         Row(
@@ -810,7 +865,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   sectionHeader('BACKUP & DATA SAFETY'),
                   Container(
                     padding: const EdgeInsets.all(14),
-                    decoration: YoinTheme.skinCard(visual),
+                    decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -905,8 +960,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ],
-        ),
-      ),
+        );
+
+    if (widget.embedded) return content;
+
+    return Scaffold(
+      backgroundColor: bg,
+      body: SafeArea(child: content),
     );
   }
 }

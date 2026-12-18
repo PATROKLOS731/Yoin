@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'artwork_extractor.dart';
+import 'embedded_tag_reader.dart';
 import 'folder_scanner.dart';
 import 'media_name_cleaner.dart';
 
@@ -48,8 +49,14 @@ class ThumbnailCache {
     bool autoFetchOnline = true,
   }) {
     final key = _keyFor(track.path, maxSize);
-    if (_memCache.containsKey(key) && _memCache[key] != null) {
-      return Future.value(_memCache[key]);
+    if (_memCache.containsKey(key)) {
+      final hit = _memCache[key];
+      if (hit != null) return Future.value(hit);
+      if (!autoFetchOnline || track.isVideo) return Future.value(null);
+      if (!_queuedPaths.contains(track.path)) {
+        unawaited(_enqueueAutoFetchIfNoMiss(track));
+      }
+      return Future.value(null);
     }
     if (_inFlight.containsKey(key)) return _inFlight[key]!;
 
@@ -57,6 +64,17 @@ class ThumbnailCache {
     _inFlight[key] = future;
     future.whenComplete(() => _inFlight.remove(key));
     return future;
+  }
+
+  static Future<void> _enqueueAutoFetchIfNoMiss(YoinTrack track) async {
+    try {
+      final dir = await _getCacheDir();
+      final hash = _hashPath(track.path);
+      final missFile = File(p.join(dir.path, '$hash.miss'));
+      if (!missFile.existsSync()) {
+        _enqueueAutoFetch(track);
+      }
+    } catch (_) {}
   }
 
   static Future<Uint8List?> _loadOrExtract(
@@ -69,21 +87,37 @@ class ThumbnailCache {
       final dir = await _getCacheDir();
       final hash = _hashPath(track.path);
       final onlineFile = File(p.join(dir.path, '${hash}_online.jpg'));
+      final embeddedFile = File(p.join(dir.path, '${hash}_embedded.jpg'));
       final cacheFile = File(p.join(dir.path, '$key.jpg'));
 
+      // 1. User custom cover or previously fetched online cover
       if (onlineFile.existsSync()) {
         final bytes = await onlineFile.readAsBytes();
-        _storeMem(key, bytes);
-        return bytes;
+        if (bytes.isNotEmpty) {
+          _storeOnlineEverywhere(track.path, bytes);
+          return bytes;
+        }
       }
 
+      // 2. Cached embedded cover extracted from MP3/M4A/FLAC/OGG
+      if (embeddedFile.existsSync()) {
+        final bytes = await embeddedFile.readAsBytes();
+        if (bytes.isNotEmpty) {
+          _storeOnlineEverywhere(track.path, bytes);
+          return bytes;
+        }
+      }
+
+      // 3. Size-keyed cache (video frames or legacy cache)
       if (cacheFile.existsSync()) {
         final bytes = await cacheFile.readAsBytes();
-        _storeMem(key, bytes);
-        return bytes;
+        if (bytes.isNotEmpty) {
+          _storeMem(key, bytes);
+          return bytes;
+        }
       }
 
-      // Remote art URL for Spotify/Discover streamed tracks
+      // 4. Remote art URL for Spotify/Discover streamed tracks
       if (track.remoteArtUrl != null && track.remoteArtUrl!.isNotEmpty) {
         final downloaded = await _downloadUrl(track.remoteArtUrl!);
         if (downloaded != null) {
@@ -94,13 +128,20 @@ class ThumbnailCache {
       }
 
       if (track.isStream) {
+        _storeMem(key, null);
         if (autoFetchOnline) _enqueueAutoFetch(track);
         return null;
       }
 
       Uint8List? bytes;
 
-      if (Platform.isAndroid) {
+      if (!track.isVideo) {
+        // Primary: Pure-Dart binary extraction (MP3 APIC/PIC, M4A covr, FLAC PICTURE, OGG/Opus)
+        bytes = await EmbeddedTagReader.readArtwork(track.path);
+      }
+
+      // Fallback (and primary for videos): Android MediaMetadataRetriever channel
+      if (bytes == null && Platform.isAndroid) {
         try {
           bytes = await _channel.invokeMethod<Uint8List>('extract', {
             'path': track.path,
@@ -118,8 +159,13 @@ class ThumbnailCache {
       }
 
       if (bytes != null && bytes.isNotEmpty) {
-        await cacheFile.writeAsBytes(bytes, flush: false);
-        _storeMem(key, bytes);
+        if (!track.isVideo) {
+          await embeddedFile.writeAsBytes(bytes, flush: false);
+          _storeOnlineEverywhere(track.path, bytes);
+        } else {
+          await cacheFile.writeAsBytes(bytes, flush: false);
+          _storeMem(key, bytes);
+        }
         return bytes;
       }
 
@@ -202,9 +248,14 @@ class ThumbnailCache {
       }
     }
 
+    final embeddedArtist =
+        (!track.isStream && !track.isVideo && track.artistOverride == null)
+            ? EmbeddedTagReader.readSync(track.path).bestArtist
+            : null;
+    final effectiveArtist = track.artistOverride ?? embeddedArtist;
     final parsed = MediaNameCleaner.parse(
-      track.artistOverride != null
-          ? '${track.artistOverride} - ${track.title}'
+      effectiveArtist != null
+          ? '$effectiveArtist - ${track.title}'
           : track.title,
     );
     if (parsed.searchQuery.length < 2) return null;
@@ -305,12 +356,11 @@ class ThumbnailCache {
   }
 
   static void _storeMem(String key, Uint8List? bytes) {
-    if (_memCache.length > 220) {
+    if (_memCache.length > 260) {
       _memCache.remove(_memCache.keys.first);
     }
     _memCache[key] = bytes;
   }
-
   static Future<Uint8List?> saveCustomCoverFromUrl(
     String trackPath,
     String imageUrl,

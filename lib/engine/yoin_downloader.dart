@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../features/lyrics/lyrics_engine.dart';
 import 'folder_scanner.dart';
 import 'media_name_cleaner.dart';
@@ -59,12 +62,14 @@ class YoinDownloaderState {
     this.defaultFolderPath = '',
     this.oneTapDefault = false,
     this.completedCounter = 0,
+    this.lastCompletedFilePath,
   });
 
   final DownloadTaskMap tasks;
   final String defaultFolderPath;
   final bool oneTapDefault;
   final int completedCounter;
+  final String? lastCompletedFilePath;
 
   DownloadEntry? entryFor(String trackPath) => tasks[trackPath];
 
@@ -75,12 +80,15 @@ class YoinDownloaderState {
     String? defaultFolderPath,
     bool? oneTapDefault,
     int? completedCounter,
+    String? lastCompletedFilePath,
   }) {
     return YoinDownloaderState(
       tasks: tasks ?? this.tasks,
       defaultFolderPath: defaultFolderPath ?? this.defaultFolderPath,
       oneTapDefault: oneTapDefault ?? this.oneTapDefault,
       completedCounter: completedCounter ?? this.completedCounter,
+      lastCompletedFilePath:
+          lastCompletedFilePath ?? this.lastCompletedFilePath,
     );
   }
 }
@@ -227,6 +235,172 @@ class YoinDownloaderNotifier extends Notifier<YoinDownloaderState> {
     return _sanitizeFilename(title);
   }
 
+  Future<bool> _canWriteDir(Directory dir) async {
+    try {
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final probe = File(
+        p.join(dir.path, '.yoin_probe_${DateTime.now().microsecondsSinceEpoch}'),
+      );
+      await probe.writeAsBytes(const [0]);
+      if (probe.existsSync()) probe.deleteSync();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Directory> _ensureWritableDir(String preferredPath) async {
+    final target = Directory(preferredPath);
+    if (await _canWriteDir(target)) return target;
+
+    if (Platform.isAndroid) {
+      try {
+        final status = await Permission.manageExternalStorage.status;
+        if (!status.isGranted) {
+          await Permission.manageExternalStorage.request();
+        }
+        if (await _canWriteDir(target)) return target;
+      } catch (_) {}
+
+      try {
+        final ext = await getExternalStorageDirectory();
+        if (ext != null) {
+          final fallback = Directory(p.join(ext.path, 'Yoin Downloads'));
+          if (await _canWriteDir(fallback)) return fallback;
+        }
+      } catch (_) {}
+    }
+
+    final docs = await getApplicationDocumentsDirectory();
+    final safe = Directory(p.join(docs.path, 'Yoin Downloads'));
+    if (!safe.existsSync()) safe.createSync(recursive: true);
+    return safe;
+  }
+
+  StreamInfo? _pickDownloadableStream(StreamManifest manifest) {
+    final audioList = manifest.audioOnly.toList()
+      ..sort((a, b) =>
+          b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+    if (audioList.isNotEmpty) {
+      final mp4 = audioList
+          .where((s) => s.container.name.toLowerCase() == 'mp4')
+          .toList();
+      if (mp4.isNotEmpty) return mp4.first;
+      return audioList.first;
+    }
+    if (manifest.muxed.isNotEmpty) {
+      final mux = manifest.muxed.toList()
+        ..sort((a, b) =>
+            b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+      return mux.first;
+    }
+    return null;
+  }
+
+  Future<String> _downloadViaExplode({
+    required String videoId,
+    required Directory dir,
+    required String baseName,
+    required String key,
+    required String trackTitle,
+  }) async {
+    final yt = YoutubeExplode();
+    final clientSets = <List<YoutubeApiClient>?>[
+      [YoutubeApiClient.androidVr],
+      [YoutubeApiClient.ios],
+      [YoutubeApiClient.tv],
+      [YoutubeApiClient.safari],
+      null,
+    ];
+
+    Object? lastError;
+    try {
+      for (final clients in clientSets) {
+        IOSink? sink;
+        File? partFile;
+        try {
+          final manifest = clients == null
+              ? await yt.videos.streams
+                  .getManifest(videoId)
+                  .timeout(const Duration(seconds: 12))
+              : await yt.videos.streams
+                  .getManifest(videoId, ytClients: clients)
+                  .timeout(const Duration(seconds: 12));
+
+          final streamInfo = _pickDownloadableStream(manifest);
+          if (streamInfo == null) continue;
+
+          final container = streamInfo.container.name.toLowerCase();
+          final ext = container == 'webm' ? '.opus' : '.m4a';
+          final targetFile = _uniqueFile(dir.path, baseName, ext);
+          partFile = File('${targetFile.path}.yoin_part');
+          sink = partFile.openWrite();
+
+          _setEntry(
+            key,
+            DownloadEntry(
+              trackPath: key,
+              title: trackTitle,
+              status: DownloadStatus.downloading,
+              progress: 0.08,
+            ),
+          );
+
+          final total = streamInfo.size.totalBytes;
+          var received = 0;
+          var lastReported = 0.08;
+
+          final byteStream = yt.videos.streams.get(streamInfo);
+          await for (final chunk
+              in byteStream.timeout(const Duration(seconds: 25))) {
+            sink.add(chunk);
+            received += chunk.length;
+            if (total > 0) {
+              final frac = (received / total).clamp(0.08, 0.98);
+              if (frac - lastReported >= 0.04) {
+                lastReported = frac;
+                _setEntry(
+                  key,
+                  DownloadEntry(
+                    trackPath: key,
+                    title: trackTitle,
+                    status: DownloadStatus.downloading,
+                    progress: frac,
+                  ),
+                );
+              }
+            }
+          }
+
+          await sink.flush();
+          await sink.close();
+          sink = null;
+
+          if (!partFile.existsSync() || partFile.lengthSync() < 8192) {
+            throw Exception('Downloaded stream was empty');
+          }
+          await partFile.rename(targetFile.path);
+          return targetFile.path;
+        } catch (e) {
+          lastError = e;
+          debugPrint('[YOIN DL] Client attempt failed ($clients): $e');
+          try {
+            await sink?.close();
+          } catch (_) {}
+          try {
+            if (partFile != null && partFile.existsSync()) {
+              partFile.deleteSync();
+            }
+          } catch (_) {}
+        }
+      }
+    } finally {
+      yt.close();
+    }
+
+    throw Exception(lastError?.toString() ?? 'All YouTube audio clients failed');
+  }
+
   Future<void> _executeDownload(_QueuedJob job) async {
     final track = job.track;
     final key = track.path;
@@ -243,16 +417,14 @@ class YoinDownloaderNotifier extends Notifier<YoinDownloaderState> {
     );
 
     try {
-      final dir = Directory(job.targetDir);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
+      final dir = await _ensureWritableDir(job.targetDir);
+      String finalFilePath;
 
-      String? finalFilePath;
-
-      // Fast path: if already cached by StreamCache, copy straight to target folder!
+      // Fast path: if already cached by StreamCache, copy straight to target folder
       final cachedPath = await StreamCache.getCachedPath(key);
-      if (cachedPath != null && File(cachedPath).existsSync()) {
+      if (cachedPath != null &&
+          File(cachedPath).existsSync() &&
+          File(cachedPath).lengthSync() >= 8192) {
         final ext = p.extension(cachedPath).isNotEmpty
             ? p.extension(cachedPath)
             : '.m4a';
@@ -260,93 +432,18 @@ class YoinDownloaderNotifier extends Notifier<YoinDownloaderState> {
         await File(cachedPath).copy(outFile.path);
         finalFilePath = outFile.path;
       } else {
-        // Resolve live YouTube Music audio stream URL
-        final streamUrl =
-            await SpotifyYouTubeBridge.resolveAudioStreamUrl(track);
-        if (streamUrl == null || streamUrl.isEmpty) {
-          throw Exception('Could not resolve audio stream');
+        final videoId = await SpotifyYouTubeBridge.resolveVideoId(track);
+        if (videoId == null || videoId.isEmpty) {
+          throw Exception('Could not match track on YouTube');
         }
 
-        _setEntry(
-          key,
-          DownloadEntry(
-            trackPath: key,
-            title: track.title,
-            status: DownloadStatus.downloading,
-            progress: 0.1,
-          ),
+        finalFilePath = await _downloadViaExplode(
+          videoId: videoId,
+          dir: dir,
+          baseName: baseName,
+          key: key,
+          trackTitle: track.title,
         );
-
-        final client = HttpClient()
-          ..connectionTimeout = const Duration(seconds: 12);
-        IOSink? sink;
-        File? partFile;
-
-        try {
-          final req = await client.getUrl(Uri.parse(streamUrl));
-          req.headers.set(
-            'User-Agent',
-            'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
-          );
-          final res = await req.close().timeout(const Duration(seconds: 20));
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            throw Exception('HTTP ${res.statusCode}');
-          }
-
-          final mime = res.headers.contentType?.mimeType.toLowerCase() ?? '';
-          final ext = mime.contains('webm') || mime.contains('opus')
-              ? '.opus'
-              : '.m4a';
-          final targetFile = _uniqueFile(dir.path, baseName, ext);
-          partFile = File('${targetFile.path}.yoin_part');
-          sink = partFile.openWrite();
-
-          final total = res.contentLength;
-          var received = 0;
-          var lastReported = 0.0;
-
-          await for (final chunk in res) {
-            sink.add(chunk);
-            received += chunk.length;
-            if (total > 0) {
-              final frac = (received / total).clamp(0.05, 0.98);
-              if (frac - lastReported >= 0.04) {
-                lastReported = frac;
-                _setEntry(
-                  key,
-                  DownloadEntry(
-                    trackPath: key,
-                    title: track.title,
-                    status: DownloadStatus.downloading,
-                    progress: frac,
-                  ),
-                );
-              }
-            }
-          }
-
-          await sink.flush();
-          await sink.close();
-          sink = null;
-
-          if (partFile.lengthSync() < 8192) {
-            throw Exception('Downloaded file too small');
-          }
-          await partFile.rename(targetFile.path);
-          finalFilePath = targetFile.path;
-        } catch (_) {
-          try {
-            await sink?.close();
-          } catch (_) {}
-          try {
-            if (partFile != null && partFile.existsSync()) {
-              partFile.deleteSync();
-            }
-          } catch (_) {}
-          rethrow;
-        } finally {
-          client.close(force: true);
-        }
       }
 
       // Fetch & cache synced .lrc sidecar for the new offline file (best-effort)
@@ -372,8 +469,13 @@ class YoinDownloaderNotifier extends Notifier<YoinDownloaderState> {
           savedFilePath: finalFilePath,
         ),
       );
-      state = state.copyWith(completedCounter: state.completedCounter + 1);
+      state = state.copyWith(
+        completedCounter: state.completedCounter + 1,
+        lastCompletedFilePath: finalFilePath,
+      );
     } catch (e) {
+      SpotifyYouTubeBridge.invalidateUrlCache(key);
+      debugPrint('[YOIN DL ERROR] $e');
       _setEntry(
         key,
         DownloadEntry(

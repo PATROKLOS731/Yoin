@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
@@ -72,6 +73,8 @@ class WrappedSnapshot {
 class YoinDb {
   static Database? _db;
   static OverrideMap? _overrideCache;
+  static final ValueNotifier<int> overridesVersion = ValueNotifier<int>(0);
+  static final ValueNotifier<int> libraryVersion = ValueNotifier<int>(0);
 
   static Future<Database?> _open() async {
     if (!(Platform.isAndroid || Platform.isIOS)) return null;
@@ -155,6 +158,7 @@ class YoinDb {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
+    overridesVersion.value++;
   }
 
   static Future<YoinFolder?> loadCachedLibrary() async {
@@ -230,6 +234,7 @@ class YoinDb {
     final exists = await isFavorite(track.path);
     if (exists) {
       await db.delete('favorites', where: 'path = ?', whereArgs: [track.path]);
+      libraryVersion.value++;
       return false;
     }
     await db.insert(
@@ -241,6 +246,7 @@ class YoinDb {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    libraryVersion.value++;
     return true;
   }
 
@@ -283,6 +289,7 @@ class YoinDb {
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
+    libraryVersion.value++;
     }
     return YoinPlaylist(id: id, name: name, tracks: tracks);
   }
@@ -307,6 +314,7 @@ class YoinDb {
     final db = await _open();
     if (db != null) {
       await db.delete('playlists', where: 'id = ?', whereArgs: [playlistId]);
+    libraryVersion.value++;
     }
   }
 
