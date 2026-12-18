@@ -159,7 +159,7 @@ class YoinWidgetProvider : AppWidgetProvider() {
                 val f = File(artPath)
                 if (f.exists()) {
                     try {
-                        val raw = BitmapFactory.decodeFile(f.absolutePath)
+                        val raw = decodeSampledBitmap(f.absolutePath, 160)
                         if (raw != null) {
                             val shaped = makeRoundedBitmap(raw, 160, artRadius, isVinylDisc)
                             raw.recycle()
@@ -201,6 +201,17 @@ class YoinWidgetProvider : AppWidgetProvider() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+        }
+
+        private fun decodeSampledBitmap(path: String, reqSize: Int): Bitmap? {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            var inSample = 1
+            while (opts.outWidth / inSample > reqSize * 2 && opts.outHeight / inSample > reqSize * 2) {
+                inSample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = inSample }
+            return BitmapFactory.decodeFile(path, decodeOpts)
         }
 
         private fun makeRoundedBitmap(

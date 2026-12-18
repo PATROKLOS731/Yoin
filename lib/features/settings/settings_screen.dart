@@ -1,8 +1,8 @@
+import 'auto_fetch_popup.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/theme/yoin_theme.dart';
 import '../../widgets/yoin_dock_chrome.dart';
 import '../../widgets/yoin_skin_studio.dart';
@@ -149,20 +149,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _applyPostRestoreRefresh(BackupRestoreReport rep) async {
     // Re-sync live visual & audio providers from restored SharedPreferences
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final skinName = prefs.getString('yoin_skin_v1');
-      final visNotif = ref.read(yoinVisualSettingsProvider.notifier);
-      if (skinName == 'editorial') {
-        await visNotif.setSkin(YoinSkin.editorial);
-      } else if (skinName == 'monolith') {
-        await visNotif.setSkin(YoinSkin.monolith);
-      } else if (skinName == 'cyber') {
-        await visNotif.setSkin(YoinSkin.cyber);
-      } else if (skinName == 'warm') {
-        await visNotif.setSkin(YoinSkin.warm);
-      } else if (skinName == 'hifi') {
-        await visNotif.setSkin(YoinSkin.hifi);
-      }
+      await ref.read(yoinVisualSettingsProvider.notifier).reload();
       final lab = await SoundLabStore.load();
       await ref.read(yoinPlayerProvider.notifier).updateSoundLab(lab);
     } catch (_) {}
@@ -192,9 +179,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: visual.isMonolith
-          ? Colors.black
-          : (visual.isHifi ? YoinTheme.hifiBg : const Color(0xFF0C0F1A)),
+      backgroundColor: yoinSkinBaseBg(visual),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(visual.isMonolith ? 0 : 24),
@@ -589,9 +574,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               'Off by default so offline playback uses zero network data'),
                           value: playerState.autoFetchOnlineMeta,
                           activeThumbColor: accent,
-                          onChanged: (_) =>
-                              playerNotifier.toggleAutoFetchOnlineMeta(),
+                          onChanged: (enabled) async {
+                            await playerNotifier.toggleAutoFetchOnlineMeta();
+                            if (enabled && context.mounted) {
+                              await showAutoFetchPopup(context, ref);
+                            }
+                          },
                         ),
+                        if (playerState.autoFetchOnlineMeta)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: OutlinedButton.icon(
+                                onPressed: () => showAutoFetchPopup(context, ref),
+                                icon: Icon(Icons.auto_awesome_rounded,
+                                    size: 16, color: accent),
+                                label: Text(
+                                  'Run Live Fetch Now',
+                                  style: TextStyle(
+                                    color: accent,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         SwitchListTile(
                           dense: true,
                           contentPadding: EdgeInsets.zero,

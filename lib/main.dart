@@ -117,6 +117,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   bool _folderGridMode = true;
   String _trackFilter = 'all';
   TrackSortMode _sortMode = TrackSortMode.titleAsc;
+  Map<String, TrackMetadata> _trackMetadata = const {};
   SavedAlbumOrder? _savedAlbumOrder;
   OrderMap _allSavedOrders = {};
   List<String> _customTrackOrder = const [];
@@ -188,6 +189,8 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     final noisy = await FolderBlacklistStore.isHideNoisyEnabled();
     final ov = await YoinDb.getAllOverrides();
     final orders = await FolderSortStore.getAllSavedOrders();
+    final metaMap = await YoinDb.getAllTrackMetadata();
+    if (mounted) _trackMetadata = Map<String, TrackMetadata>.from(metaMap);
     if (mounted) {
       setState(() {
         _hiddenPaths = hidden;
@@ -292,6 +295,8 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
         await FolderSortStore.saveAlbumOrder(folder.path, match);
         if (!mounted) return;
         final orders = await FolderSortStore.getAllSavedOrders();
+    final metaMap = await YoinDb.getAllTrackMetadata();
+    if (mounted) _trackMetadata = Map<String, TrackMetadata>.from(metaMap);
         if (!mounted) return;
         setState(() {
           _savedAlbumOrder = match;
@@ -329,6 +334,8 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     await FolderSortStore.clearAlbumOrder(folder.path);
     if (!mounted) return;
     final orders = await FolderSortStore.getAllSavedOrders();
+    final metaMap = await YoinDb.getAllTrackMetadata();
+    if (mounted) _trackMetadata = Map<String, TrackMetadata>.from(metaMap);
     if (!mounted) return;
     setState(() {
       _savedAlbumOrder = null;
@@ -364,7 +371,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             : BorderSide.none,
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(18, 14, 18, MediaQuery.viewInsetsOf(ctx).bottom + 18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -877,6 +884,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       ..._pinnedHybridTracks,
     ];
     final sortedAll = FolderSortStore.sortTracks(
+      metadata: _trackMetadata,
       tracks: combinedRaw,
       mode: _sortMode,
       overrides: _overrides,
@@ -3024,22 +3032,16 @@ class _TrackTile extends ConsumerWidget {
                             isActive: isActive,
                           ),
                     if (isActive)
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.56),
-                          borderRadius: BorderRadius.circular(artRadius),
-                          border: Border.all(
-                            color: isMono ? YoinTheme.monoRed : accent,
-                            width: 1.4,
-                          ),
-                        ),
-                        child: Center(
-                          child: YoinLiveEqBars(
-                            isPlaying: isPlaying,
-                            color: isMono ? Colors.white : accent,
-                            size: 20,
+                      IgnorePointer(
+                        child: Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(artRadius),
+                            border: Border.all(
+                              color: isMono ? YoinTheme.monoRed : accent,
+                              width: 1.8,
+                            ),
                           ),
                         ),
                       ),

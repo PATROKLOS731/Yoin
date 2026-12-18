@@ -9,6 +9,63 @@ import 'folder_scanner.dart';
 typedef FolderEntry = MapEntry<String, int>;
 typedef OverrideMap = Map<String, TrackOverride>;
 
+class TrackMetadata {
+  const TrackMetadata({
+    required this.path,
+    this.releaseDate,
+    this.releaseYear,
+    this.album,
+    this.genre,
+    this.trackNumber,
+    this.officialTitle,
+    this.officialArtist,
+    this.source,
+    this.updatedAt = 0,
+  });
+
+  final String path;
+  final String? releaseDate;
+  final int? releaseYear;
+  final String? album;
+  final String? genre;
+  final int? trackNumber;
+  final String? officialTitle;
+  final String? officialArtist;
+  final String? source;
+  final int updatedAt;
+
+  bool get hasDetails =>
+      (releaseDate != null && releaseDate!.isNotEmpty) ||
+      (album != null && album!.isNotEmpty) ||
+      (genre != null && genre!.isNotEmpty);
+
+  Map<String, Object?> toRow() => {
+        'path': path,
+        'release_date': releaseDate,
+        'release_year': releaseYear,
+        'album': album,
+        'genre': genre,
+        'track_number': trackNumber,
+        'official_title': officialTitle,
+        'official_artist': officialArtist,
+        'source': source,
+        'updated_at': updatedAt,
+      };
+
+  static TrackMetadata fromRow(Map<String, Object?> r) => TrackMetadata(
+        path: r['path'] as String,
+        releaseDate: r['release_date'] as String?,
+        releaseYear: (r['release_year'] as num?)?.toInt(),
+        album: r['album'] as String?,
+        genre: r['genre'] as String?,
+        trackNumber: (r['track_number'] as num?)?.toInt(),
+        officialTitle: r['official_title'] as String?,
+        officialArtist: r['official_artist'] as String?,
+        source: r['source'] as String?,
+        updatedAt: (r['updated_at'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class TrackOverride {
   const TrackOverride({
     required this.path,
@@ -75,6 +132,8 @@ class YoinDb {
   static OverrideMap? _overrideCache;
   static final ValueNotifier<int> overridesVersion = ValueNotifier<int>(0);
   static final ValueNotifier<int> libraryVersion = ValueNotifier<int>(0);
+  static final ValueNotifier<int> metadataVersion = ValueNotifier<int>(0);
+  static Map<String, TrackMetadata>? _metadataCache;
 
   static Future<Database?> _open() async {
     if (!(Platform.isAndroid || Platform.isIOS)) return null;
@@ -83,7 +142,7 @@ class YoinDb {
     final dbPath = p.join(dbDir, 'yoin_library_v1.db');
     _db = await openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onCreate: (db, _) async {
         await db.execute(
           'CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -100,11 +159,19 @@ class YoinDb {
         await db.execute(
           'CREATE TABLE track_overrides (path TEXT PRIMARY KEY, custom_title TEXT, custom_artist TEXT)',
         );
+        await db.execute(
+          'CREATE TABLE track_metadata (path TEXT PRIMARY KEY, release_date TEXT, release_year INTEGER, album TEXT, genre TEXT, track_number INTEGER, official_title TEXT, official_artist TEXT, source TEXT, updated_at INTEGER NOT NULL)',
+        );
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await db.execute(
             'CREATE TABLE IF NOT EXISTS track_overrides (path TEXT PRIMARY KEY, custom_title TEXT, custom_artist TEXT)',
+          );
+        }
+        if (oldVersion < 3) {
+          await db.execute(
+            'CREATE TABLE IF NOT EXISTS track_metadata (path TEXT PRIMARY KEY, release_date TEXT, release_year INTEGER, album TEXT, genre TEXT, track_number INTEGER, official_title TEXT, official_artist TEXT, source TEXT, updated_at INTEGER NOT NULL)',
           );
         }
       },
@@ -416,5 +483,43 @@ class YoinDb {
     } catch (_) {
       return const [];
     }
+  }
+
+  static Future<Map<String, TrackMetadata>> getAllTrackMetadata() async {
+    if (_metadataCache != null) return _metadataCache!;
+    final map = <String, TrackMetadata>{};
+    try {
+      final db = await _open();
+      if (db != null) {
+        final rows = await db.query('track_metadata');
+        for (final r in rows) {
+          final m = TrackMetadata.fromRow(r);
+          map[m.path] = m;
+        }
+      }
+    } catch (_) {}
+    _metadataCache = map;
+    return map;
+  }
+
+  static Future<TrackMetadata?> getTrackMetadata(String path) async {
+    final all = await getAllTrackMetadata();
+    return all[path];
+  }
+
+  static Future<void> saveTrackMetadata(TrackMetadata meta) async {
+    final all = await getAllTrackMetadata();
+    all[meta.path] = meta;
+    try {
+      final db = await _open();
+      if (db != null) {
+        await db.insert(
+          'track_metadata',
+          meta.toRow(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    } catch (_) {}
+    metadataVersion.value++;
   }
 }

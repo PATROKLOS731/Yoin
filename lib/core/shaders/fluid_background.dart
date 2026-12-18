@@ -88,9 +88,28 @@ class _FluidBackgroundState extends State<FluidBackground>
       return const ColoredBox(color: Color(0xFF07080D));
     }
     return RepaintBoundary(
-      child: CustomPaint(
-        painter: _MeshPainter(shader: shader, state: _shaderState),
-        size: Size.infinite,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CustomPaint(
+            painter: _MeshPainter(shader: shader, state: _shaderState),
+            size: Size.infinite,
+          ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0.0, 0.42, 1.0],
+                colors: [
+                  Color(0x8C08090E),
+                  Color(0xB808090E),
+                  Color(0xE006070B),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

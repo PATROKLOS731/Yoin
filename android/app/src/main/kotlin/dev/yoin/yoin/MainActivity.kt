@@ -221,6 +221,7 @@ class MainActivity : AudioServiceActivity() {
                 val artBytes = call.argument<ByteArray>("artBytes")
 
                 bgExecutor.execute {
+                    try {
                     val prefs = getSharedPreferences(YoinWidgetProvider.PREFS, Context.MODE_PRIVATE)
                     val editor = prefs.edit()
                         .putString("title", title)
@@ -245,6 +246,9 @@ class MainActivity : AudioServiceActivity() {
                     mainHandler.post {
                         YoinWidgetProvider.updateAll(this@MainActivity)
                         result.success(null)
+                    }
+                    } catch (t: Throwable) {
+                        mainHandler.post { result.error("WIDGET_ERR", t.message, null) }
                     }
                 }
             } else {
@@ -418,6 +422,7 @@ class MainActivity : AudioServiceActivity() {
             noisyReceiverRegistered = false
         }
         YoinWidgetBridge.setListener(null)
+        try { bgExecutor.shutdownNow() } catch (_: Throwable) {}
         super.onDestroy()
     }
 

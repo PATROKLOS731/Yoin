@@ -25,6 +25,7 @@ import '../audio/sound_lab_sheet.dart';
 import '../discover/download_folder_sheet.dart';
 import '../library/vibe_tag_sheet.dart';
 import '../library/tag_cover_editor_sheet.dart';
+import 'track_info_sheet.dart';
 import '../lyrics/kinetic_lyrics_view.dart';
 import '../lyrics/lyrics_engine.dart';
 import '../lyrics/lyrics_sync_editor.dart';
@@ -155,19 +156,30 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
     if (!context.mounted) return;
     final nameCtrl = TextEditingController();
 
+    final sheetVisual = ref.read(yoinVisualSettingsProvider);
+    final sheetAccent = YoinTheme.skinAccent(
+      sheetVisual,
+      ref.read(yoinPlayerProvider).shaderColors,
+    );
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF0C0F1A),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      backgroundColor: yoinSkinBaseBg(sheetVisual),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(
+            sheetVisual.isMonolith ? 0 : (sheetVisual.isCyber ? 6 : 24),
+          ),
+        ),
       ),
-      builder: (ctx) => Padding(
+      builder: (ctx) => SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           22,
           20,
           22,
-          MediaQuery.viewInsetsOf(ctx).bottom + 24,
+          MediaQuery.viewInsetsOf(ctx).bottom +
+              MediaQuery.paddingOf(ctx).bottom +
+              24,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -208,8 +220,7 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
               const SizedBox(height: 12),
               ...playlists.map((pl) => ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.playlist_add_rounded,
-                        color: Colors.cyanAccent),
+                    leading: Icon(Icons.playlist_add_rounded, color: sheetAccent),
                     title: Text(pl.name),
                     subtitle: Text('${pl.tracks.length} tracks'),
                     onTap: () async {
@@ -230,11 +241,20 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
     YoinPlayerNotifier notifier,
   ) {
     const options = [10, 15, 30, 45, 60];
+    final sheetVisual = ref.read(yoinVisualSettingsProvider);
+    final sheetAccent = YoinTheme.skinAccent(
+      sheetVisual,
+      ref.read(yoinPlayerProvider).shaderColors,
+    );
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF0C0F1A),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      backgroundColor: yoinSkinBaseBg(sheetVisual),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(
+            sheetVisual.isMonolith ? 0 : (sheetVisual.isCyber ? 6 : 24),
+          ),
+        ),
       ),
       builder: (ctx) => Padding(
         padding: EdgeInsets.fromLTRB(
@@ -249,7 +269,7 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
           children: [
             Row(
               children: [
-                const Icon(Icons.bedtime_rounded, color: Colors.cyanAccent),
+                Icon(Icons.bedtime_rounded, color: sheetAccent),
                 const SizedBox(width: 10),
                 const Text('Sleep Timer',
                     style:
@@ -287,16 +307,22 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
   }
 
   void _openQueueSheet(BuildContext context, YoinPlayerNotifier notifier) {
+    final sheetVisual = ref.read(yoinVisualSettingsProvider);
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF0C0F1A),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      backgroundColor: yoinSkinBaseBg(sheetVisual),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(
+            sheetVisual.isMonolith ? 0 : (sheetVisual.isCyber ? 6 : 24),
+          ),
+        ),
       ),
       builder: (_) => Consumer(
         builder: (ctx, modalRef, _) {
           final live = modalRef.watch(yoinPlayerProvider);
-          final accent = YoinTheme.accentFrom(live.shaderColors);
+          final modalVisual = modalRef.watch(yoinVisualSettingsProvider);
+          final accent = YoinTheme.skinAccent(modalVisual, live.shaderColors);
           return SafeArea(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -663,10 +689,12 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
               key: ValueKey('mini_art_${track.path}_${state.currentArtBytes?.length ?? 0}'),
               child: state.currentArtBytes != null
                   ? Image.memory(
-                      state.currentArtBytes!,
-                      fit: BoxFit.cover,
-                      gaplessPlayback: true,
-                    )
+                                                        state.currentArtBytes!,
+                                                        fit: BoxFit.cover,
+                                                        width: double.infinity,
+                                                        height: double.infinity,
+                                                        gaplessPlayback: true,
+                                                      )
                   : TrackThumbnail(track: track, size: 48, radius: 0),
             ),
           ),
@@ -997,7 +1025,12 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                         width: 38,
                         height: 38,
                         decoration: BoxDecoration(
-                          color: visual.isHifi ? accent : Colors.white,
+                          color: switch (visual.skin) {
+                            YoinSkin.hifi => accent,
+                            YoinSkin.cyber => YoinTheme.cyberCyan,
+                            YoinSkin.warm => YoinTheme.warmBrass,
+                            _ => Colors.white,
+                          },
                           borderRadius: BorderRadius.circular(
                             visual.isMonolith
                                 ? 0
@@ -1107,17 +1140,25 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
     required Color secondaryAccent,
     required Size screen,
   }) {
-    final artSize =
-        min(screen.width * 0.72, screen.height * 0.34).clamp(185.0, 290.0);
+    final artSize = min(
+      screen.width * 0.72,
+      screen.height * (screen.height < 720 ? 0.25 : 0.34),
+    ).clamp(140.0, 290.0);
     final isMonoFont = visual.isHifi || visual.isMonolith || visual.isCyber;
-    final ctrlRadius = visual.isMonolith ? 0.0 : (visual.isHifi ? 6.0 : 99.0);
+    final ctrlRadius = YoinTheme.controlRadius(visual);
     final folderLabel = YoinTheme.cleanFolderLabel(
       track.folderPath.split(Platform.pathSeparator).last,
     );
 
+    final isFramed = visual.isWarm || visual.isHifi || visual.isCyber;
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+        padding: EdgeInsets.fromLTRB(
+          isFramed ? 26 : 20,
+          isFramed ? 20 : 8,
+          isFramed ? 26 : 20,
+          isFramed ? 14 : 6,
+        ),
         child: Column(
           children: [
             // =================================================================
@@ -1138,10 +1179,12 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                             height: 40,
                             child: state.currentArtBytes != null
                                 ? Image.memory(
-                                    state.currentArtBytes!,
-                                    fit: BoxFit.cover,
-                                    gaplessPlayback: true,
-                                  )
+                                                        state.currentArtBytes!,
+                                                        fit: BoxFit.cover,
+                                                        width: double.infinity,
+                                                        height: double.infinity,
+                                                        gaplessPlayback: true,
+                                                      )
                                 : TrackThumbnail(
                                     track: track,
                                     size: 40,
@@ -1433,10 +1476,12 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                                   'ed_art_${track.path}_${state.currentArtBytes?.length ?? 0}'),
                                               child: state.currentArtBytes != null
                                                   ? Image.memory(
-                                                      state.currentArtBytes!,
-                                                      fit: BoxFit.cover,
-                                                      gaplessPlayback: true,
-                                                    )
+                                                        state.currentArtBytes!,
+                                                        fit: BoxFit.cover,
+                                                        width: double.infinity,
+                                                        height: double.infinity,
+                                                        gaplessPlayback: true,
+                                                      )
                                                   : TrackThumbnail(
                                                       track: track,
                                                       size: artSize,
@@ -1453,20 +1498,33 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                   Container(
                                     width: artSize,
                                     height: artSize,
-                                    padding: EdgeInsets.all(
-                                        visual.isMonolith ? 4 : 6),
+                                    padding: EdgeInsets.zero,
+                                    clipBehavior: Clip.antiAlias,
                                     decoration: BoxDecoration(
-                                      color: visual.isMonolith
-                                          ? Colors.black
-                                          : const Color(0xFF171920),
+                                      color: switch (visual.skin) {
+                                        YoinSkin.monolith => Colors.black,
+                                        YoinSkin.cyber => const Color(0xFF070E1F),
+                                        YoinSkin.warm => const Color(0xFF1E140D),
+                                        _ => const Color(0xFF171920),
+                                      },
                                       borderRadius: BorderRadius.circular(
-                                          visual.isMonolith ? 0 : 8),
+                                        switch (visual.skin) {
+                                          YoinSkin.monolith => 0,
+                                          YoinSkin.cyber => 4,
+                                          YoinSkin.warm => 14,
+                                          _ => 8,
+                                        },
+                                      ),
                                       border: Border.all(
-                                        color: visual.isMonolith
-                                            ? Colors.white
-                                                .withValues(alpha: 0.35)
-                                            : Colors.white
+                                        color: switch (visual.skin) {
+                                          YoinSkin.monolith =>
+                                            Colors.white.withValues(alpha: 0.35),
+                                          YoinSkin.cyber => YoinTheme.cyberCyan,
+                                          YoinSkin.warm => YoinTheme.warmBrass
+                                              .withValues(alpha: 0.72),
+                                          _ => Colors.white
                                                 .withValues(alpha: 0.14),
+                                        },
                                       ),
                                     ),
                                     child: ClipRRect(
@@ -1479,10 +1537,12 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                               'hf_art_${track.path}_${state.currentArtBytes?.length ?? 0}'),
                                           child: state.currentArtBytes != null
                                               ? Image.memory(
-                                                  state.currentArtBytes!,
-                                                  fit: BoxFit.cover,
-                                                  gaplessPlayback: true,
-                                                )
+                                                        state.currentArtBytes!,
+                                                        fit: BoxFit.cover,
+                                                        width: double.infinity,
+                                                        height: double.infinity,
+                                                        gaplessPlayback: true,
+                                                      )
                                               : TrackThumbnail(
                                                   track: track,
                                                   size: artSize,
@@ -1930,17 +1990,29 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                           },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 220),
-                      width: visual.isHifi ? 84 : (state.isPlaying ? 74 : 66),
-                      height: visual.isHifi ? 54 : 66,
+                      width: (visual.isHifi || visual.isCyber)
+                          ? 84
+                          : (state.isPlaying ? 74 : 66),
+                      height: (visual.isHifi || visual.isCyber) ? 54 : 66,
                       decoration: BoxDecoration(
-                        color: visual.isHifi ? accent : Colors.white,
+                        color: switch (visual.skin) {
+                          YoinSkin.hifi => accent,
+                          YoinSkin.cyber => YoinTheme.cyberCyan,
+                          YoinSkin.warm => YoinTheme.warmBrass,
+                          _ => Colors.white,
+                        },
                         borderRadius: BorderRadius.circular(
-                          visual.isMonolith
-                              ? 0
-                              : (visual.isHifi
-                                  ? 8
-                                  : (state.isPlaying ? 22 : 34)),
+                          switch (visual.skin) {
+                            YoinSkin.monolith => 0,
+                            YoinSkin.cyber => 4,
+                            YoinSkin.hifi => 8,
+                            YoinSkin.warm => 99,
+                            YoinSkin.editorial => state.isPlaying ? 22 : 34,
+                          },
                         ),
+                        border: visual.isCyber
+                            ? Border.all(color: YoinTheme.cyberMagenta, width: 1.5)
+                            : null,
                       ),
                       child: state.isResolvingStream
                           ? const Center(
@@ -2194,6 +2266,21 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                       Navigator.pop(ctx);
                       _openSleepTimerSheet(
                           context, state.sleepRemaining, notifier);
+                    },
+                  ),
+                  _MiniToolBtn(
+                    icon: Icons.info_outline_rounded,
+                    label: 'INFO',
+                    active: false,
+                    accent: accent,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => TrackInfoSheet(track: track),
+                      );
                     },
                   ),
                   _MiniToolBtn(

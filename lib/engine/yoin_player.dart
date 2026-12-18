@@ -194,6 +194,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   final _rng = Random();
   StreamSubscription<void>? _globalShakeSub;
   Timer? _sleepTimer;
+  int _sleepFadeGen = 0;
   Timer? _statsTimer;
   Timer? _stallWatchdog;
   String? _loadedTrackPath;
@@ -266,7 +267,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
 
     ref.listen<YoinVisualSettings>(yoinVisualSettingsProvider, (prev, next) {
       if (prev?.skin != next.skin) {
-        _syncHomeWidget(forceArt: true);
+        _syncHomeWidget(forceArt: false);
       }
     });
 
@@ -1161,17 +1162,28 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
 
   Future<void> _fadeOutAndPauseForSleep() async {
     if (!state.isPlaying) return;
+    final fadeGen = ++_sleepFadeGen;
     const steps = 16;
-    for (var i = steps - 1; i >= 0; i--) {
-      if (!state.isPlaying) {
-        await player.setVolume(_isDucked ? 28.0 : 100.0);
-        return;
+    try {
+      for (var i = steps - 1; i >= 0; i--) {
+        if (fadeGen != _sleepFadeGen || !state.isPlaying) return;
+        final baseVol = _isDucked ? 28.0 : 100.0;
+        final targetVol = (i / steps) * baseVol;
+        await player.setVolume(targetVol);
+        if (_deckBActive) {
+          await _deckB.setVolume(targetVol);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
       }
-      await player.setVolume((i / steps) * 100.0);
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (fadeGen != _sleepFadeGen) return;
+      await pause(userInitiated: false);
+    } finally {
+      final restoreVol = _isDucked ? 28.0 : 100.0;
+      await player.setVolume(restoreVol);
+      if (_deckBActive) {
+        await _deckB.setVolume(restoreVol);
+      }
     }
-    await pause(userInitiated: true);
-    await player.setVolume(_isDucked ? 28.0 : 100.0);
   }
 
   Future<void> saveSyncedLyrics(List<LyricLine> lines) async {
@@ -1377,6 +1389,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
 
   void setSleepTimer(Duration? duration) {
     _sleepTimer?.cancel();
+    ++_sleepFadeGen;
     if (duration == null || duration <= Duration.zero) {
       state = state.copyWith(clearSleep: true);
       return;
@@ -1407,14 +1420,19 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       );
       return;
     }
+    ++_sleepFadeGen;
     _pausedByTransientFocus = false;
+    await player.setVolume(_isDucked ? 28.0 : 100.0);
     await YoinAudioFocusBridge.requestFocus();
     await player.play();
   }
 
   Future<void> pause({bool userInitiated = true}) async {
     _stallWatchdog?.cancel();
-    if (userInitiated) _pausedByTransientFocus = false;
+    if (userInitiated) {
+      ++_sleepFadeGen;
+      _pausedByTransientFocus = false;
+    }
     if (_deckBActive) {
       await _deckB.pause();
     }
@@ -1508,8 +1526,20 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   }
 
   void _syncHomeWidget({bool forceArt = false}) {
+    final activeSkin = ref.read(yoinVisualSettingsProvider).skin.name;
     final track = state.currentTrack;
-    if (track == null) return;
+    if (track == null) {
+      unawaited(YoinWidgetBridge.sync(
+        trackPath: '',
+        title: 'Not Playing',
+        artist: 'Tap to open Yoin',
+        isPlaying: false,
+        isFavorite: false,
+        skin: activeSkin,
+        forceArt: false,
+      ));
+      return;
+    }
     final parsed = MediaNameCleaner.parse(track.title);
     final title = state.activeOverride?.customTitle ??
         (track.artistOverride != null ? track.title : parsed.title);
@@ -1517,7 +1547,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         track.artistOverride ??
         parsed.artist ??
         track.extension;
-    final activeSkin = ref.read(yoinVisualSettingsProvider).skin.name;
     unawaited(YoinWidgetBridge.sync(
       trackPath: track.path,
       title: title,

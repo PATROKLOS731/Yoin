@@ -165,7 +165,7 @@ class HomeScreen extends ConsumerWidget {
                           Text(
                             isMono
                                 ? '[ ${audioOnly.length} TRK · ${topFolders.length} DIR ]'
-                                : '${audioOnly.length} offline tracks · ${topFolders.length} folders',
+                                : '${audioOnly.length} offline tracks · ${topFolders.length} ${topFolders.length == 1 ? 'folder' : 'folders'}',
                             style: TextStyle(
                               fontFamily: isMonoFont ? 'monospace' : null,
                               fontSize: 10.5,

@@ -910,6 +910,46 @@ class YoinFullBleedFolderHeader extends StatelessWidget {
       );
     }
 
+    // CYBER: Beveled neon HUD deck header
+    if (visual.isCyber) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+        child: Container(
+          decoration: const ShapeDecoration(
+            color: Color(0xFF070E1F),
+            shape: BeveledRectangleBorder(
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(14),
+                bottomRight: Radius.circular(14),
+              ),
+              side: BorderSide(color: YoinTheme.cyberCyan, width: 1.3),
+            ),
+          ),
+          child: heroBody,
+        ),
+      );
+    }
+
+    // WARM: Walnut listening-room header with brass accent rule
+    if (visual.isWarm) {
+      return Container(
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF281B12), Color(0xFF140F0B)],
+          ),
+          border: Border(
+            bottom: BorderSide(
+              color: YoinTheme.warmBrass.withValues(alpha: 0.45),
+              width: 1.2,
+            ),
+          ),
+        ),
+        child: heroBody,
+      );
+    }
+
     // LUX: Seamless alpha-dissolve blurred artwork melting into aurora mesh
     return Stack(
       children: [

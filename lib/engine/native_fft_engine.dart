@@ -16,16 +16,25 @@ class NativeFftEngine {
 
   StreamSubscription<dynamic>? _sub;
   bool _starting = false;
+  bool _permissionDeclined = false;
 
   Future<void> ensureStarted() async {
-    if (!Platform.isAndroid || _sub != null || _starting) return;
+    if (!Platform.isAndroid || _sub != null || _starting || _permissionDeclined) {
+      return;
+    }
     _starting = true;
     try {
-      var granted = await Permission.microphone.isGranted;
-      if (!granted) {
-        granted = (await Permission.microphone.request()).isGranted;
+      var status = await Permission.microphone.status;
+      if (status.isPermanentlyDenied) {
+        _permissionDeclined = true;
+        isLive.value = false;
+        return;
       }
-      if (!granted) {
+      if (!status.isGranted) {
+        status = await Permission.microphone.request();
+      }
+      if (!status.isGranted) {
+        _permissionDeclined = true;
         isLive.value = false;
         return;
       }

@@ -84,6 +84,8 @@ class YoinVisualSettingsNotifier extends Notifier<YoinVisualSettings> {
     return const YoinVisualSettings();
   }
 
+  Future<void> reload() => _load();
+
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();

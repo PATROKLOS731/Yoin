@@ -18,6 +18,10 @@ enum TrackSortMode {
   titleAsc,
   titleDesc,
   artistAsc,
+  releaseNewest,
+  releaseOldest,
+  genreAsc,
+  albumAsc,
   newest,
   oldest,
   quality,
@@ -30,6 +34,10 @@ extension TrackSortModeX on TrackSortMode {
         TrackSortMode.titleAsc => 'A → Z',
         TrackSortMode.titleDesc => 'Z → A',
         TrackSortMode.artistAsc => 'Artist',
+        TrackSortMode.releaseNewest => 'Release ↓',
+        TrackSortMode.releaseOldest => 'Release ↑',
+        TrackSortMode.genreAsc => 'Genre',
+        TrackSortMode.albumAsc => 'Album',
         TrackSortMode.newest => 'Newest',
         TrackSortMode.oldest => 'Oldest',
         TrackSortMode.quality => 'Quality',
@@ -41,6 +49,10 @@ extension TrackSortModeX on TrackSortMode {
         TrackSortMode.titleAsc => 'Title (A → Z)',
         TrackSortMode.titleDesc => 'Title (Z → A)',
         TrackSortMode.artistAsc => 'Artist (A → Z)',
+        TrackSortMode.releaseNewest => 'Release Date (Newest First)',
+        TrackSortMode.releaseOldest => 'Release Date (Oldest First)',
+        TrackSortMode.genreAsc => 'Genre (A → Z)',
+        TrackSortMode.albumAsc => 'Album (A → Z)',
         TrackSortMode.newest => 'Newest Added',
         TrackSortMode.oldest => 'Oldest Added',
         TrackSortMode.quality => 'Audio Quality (Lossless First)',
@@ -290,6 +302,7 @@ class FolderSortStore {
     required OverrideMap overrides,
     SavedAlbumOrder? savedAlbumOrder,
     StrList customOrder = const [],
+    Map<String, TrackMetadata> metadata = const {},
   }) {
     if (tracks.length <= 1) return tracks;
     final list = List<YoinTrack>.from(tracks);
@@ -306,9 +319,19 @@ class FolderSortStore {
     String cleanArtist(YoinTrack t) {
       final ov = overrides[t.path]?.customArtist;
       if (ov != null && ov.isNotEmpty) return ov.toLowerCase();
+      final metaArtist = metadata[t.path]?.officialArtist;
+      if (metaArtist != null && metaArtist.isNotEmpty) {
+        return metaArtist.toLowerCase();
+      }
       return (t.artistOverride ?? MediaNameCleaner.parse(t.title).artist ?? 'zzz')
           .toLowerCase();
     }
+
+    String releaseKey(YoinTrack t) => metadata[t.path]?.releaseDate ?? '';
+    String genreKey(YoinTrack t) =>
+        (metadata[t.path]?.genre ?? 'zzz').toLowerCase();
+    String albumKey(YoinTrack t) =>
+        (metadata[t.path]?.album ?? 'zzz').toLowerCase();
 
     switch (mode) {
       case TrackSortMode.custom:
@@ -347,6 +370,40 @@ class FolderSortStore {
       case TrackSortMode.artistAsc:
         list.sort((a, b) {
           final cmp = cleanArtist(a).compareTo(cleanArtist(b));
+          return cmp != 0 ? cmp : cleanTitle(a).compareTo(cleanTitle(b));
+        });
+      case TrackSortMode.releaseNewest:
+        list.sort((a, b) {
+          final ra = releaseKey(a);
+          final rb = releaseKey(b);
+          if (ra.isEmpty && rb.isEmpty) {
+            return cleanTitle(a).compareTo(cleanTitle(b));
+          }
+          if (ra.isEmpty) return 1;
+          if (rb.isEmpty) return -1;
+          final cmp = rb.compareTo(ra);
+          return cmp != 0 ? cmp : cleanTitle(a).compareTo(cleanTitle(b));
+        });
+      case TrackSortMode.releaseOldest:
+        list.sort((a, b) {
+          final ra = releaseKey(a);
+          final rb = releaseKey(b);
+          if (ra.isEmpty && rb.isEmpty) {
+            return cleanTitle(a).compareTo(cleanTitle(b));
+          }
+          if (ra.isEmpty) return 1;
+          if (rb.isEmpty) return -1;
+          final cmp = ra.compareTo(rb);
+          return cmp != 0 ? cmp : cleanTitle(a).compareTo(cleanTitle(b));
+        });
+      case TrackSortMode.genreAsc:
+        list.sort((a, b) {
+          final cmp = genreKey(a).compareTo(genreKey(b));
+          return cmp != 0 ? cmp : cleanTitle(a).compareTo(cleanTitle(b));
+        });
+      case TrackSortMode.albumAsc:
+        list.sort((a, b) {
+          final cmp = albumKey(a).compareTo(albumKey(b));
           return cmp != 0 ? cmp : cleanTitle(a).compareTo(cleanTitle(b));
         });
       case TrackSortMode.newest:

@@ -70,16 +70,16 @@ class _CanvasMotionBackgroundState extends State<CanvasMotionBackground>
               ),
             ),
             BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 2.5, sigmaY: 2.5),
+              filter: ImageFilter.blur(sigmaX: 22.0, sigmaY: 22.0),
               child: Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      Colors.black.withValues(alpha: 0.42),
-                      Colors.black.withValues(alpha: 0.25),
-                      Colors.black.withValues(alpha: 0.88),
+                      Colors.black.withValues(alpha: 0.56),
+                      Colors.black.withValues(alpha: 0.48),
+                      Colors.black.withValues(alpha: 0.94),
                     ],
                     stops: const [0.0, 0.45, 1.0],
                   ),
