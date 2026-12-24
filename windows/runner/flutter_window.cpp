@@ -3,6 +3,21 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <memory>
+#include <string>
+#include "yoin_audio_fft.h"
+#include "yoin_win_system.h"
+
+namespace {
+std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_window_channel;
+bool g_last_maximized = false;
+std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_fft_channel;
+std::unique_ptr<yoin::AudioFftEngine> g_fft_engine;
+std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_system_channel;
+std::unique_ptr<yoin::WinSystemIntegration> g_win_system;
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +40,160 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  g_win_system = std::make_unique<yoin::WinSystemIntegration>();
+  g_system_channel =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "yoin/system",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  g_win_system->Initialize(GetHandle(), [](const std::string& cmd) {
+    if (g_system_channel) {
+      g_system_channel->InvokeMethod(
+          "mediaCommand",
+          std::make_unique<flutter::EncodableValue>(cmd));
+    }
+  });
+
+  g_system_channel->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        const std::string& method = call.method_name();
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+
+        auto getString = [args](const char* key) -> std::string {
+          if (!args) return {};
+          const auto it = args->find(flutter::EncodableValue(key));
+          if (it != args->end()) {
+            if (const auto* s = std::get_if<std::string>(&it->second)) {
+              return *s;
+            }
+          }
+          return {};
+        };
+        auto getBool = [args](const char* key, bool fallback) -> bool {
+          if (!args) return fallback;
+          const auto it = args->find(flutter::EncodableValue(key));
+          if (it != args->end()) {
+            if (const auto* b = std::get_if<bool>(&it->second)) {
+              return *b;
+            }
+          }
+          return fallback;
+        };
+        auto getInt64 = [args](const char* key) -> int64_t {
+          if (!args) return 0;
+          const auto it = args->find(flutter::EncodableValue(key));
+          if (it != args->end()) {
+            if (const auto* i64 = std::get_if<int64_t>(&it->second)) return *i64;
+            if (const auto* i32 = std::get_if<int32_t>(&it->second)) return static_cast<int64_t>(*i32);
+          }
+          return 0;
+        };
+
+        if (!g_win_system) {
+          result->Success();
+          return;
+        }
+
+        if (method == "updateMetadata") {
+          bool update_art = getBool("updateArt", false);
+          std::vector<uint8_t> art;
+          if (args) {
+            const auto it = args->find(flutter::EncodableValue("art"));
+            if (it != args->end()) {
+              if (const auto* bytes =
+                      std::get_if<std::vector<uint8_t>>(&it->second)) {
+                art = *bytes;
+              }
+            }
+          }
+          g_win_system->UpdateMetadata(getString("title"), getString("artist"),
+                                       getString("album"), art, update_art);
+          result->Success();
+        } else if (method == "updatePlayback") {
+          g_win_system->UpdatePlayback(getBool("isPlaying", false),
+                                       getBool("hasTrack", false));
+          result->Success();
+        } else if (method == "updateProgress") {
+          g_win_system->UpdateProgress(getInt64("positionMs"),
+                                       getInt64("durationMs"));
+          result->Success();
+        } else if (method == "setCloseToTray") {
+          g_win_system->SetCloseToTray(getBool("enabled", true));
+          result->Success();
+        } else if (method == "showWindow") {
+          g_win_system->ShowAndFocus();
+          result->Success();
+        } else if (method == "quit") {
+          g_win_system->RequestQuit();
+          result->Success();
+        } else {
+          result->NotImplemented();
+        }
+      });
+
+  g_fft_engine = std::make_unique<yoin::AudioFftEngine>();
+  g_fft_channel =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "yoin/fft",
+          &flutter::StandardMethodCodec::GetInstance());
+  g_fft_channel->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        const std::string& method = call.method_name();
+        if (method == "start") {
+          if (g_fft_engine) g_fft_engine->Start();
+          result->Success();
+        } else if (method == "stop") {
+          if (g_fft_engine) g_fft_engine->Stop();
+          result->Success();
+        } else if (method == "getFrame") {
+          if (g_fft_engine) {
+            result->Success(flutter::EncodableValue(g_fft_engine->GetFrameBytes()));
+          } else {
+            result->Success(flutter::EncodableValue(std::vector<uint8_t>()));
+          }
+        } else {
+          result->NotImplemented();
+        }
+      });
+
+  HWND hwnd = GetHandle();
+  g_last_maximized = (IsZoomed(hwnd) != FALSE);
+  g_window_channel =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "yoin/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  g_window_channel->SetMethodCallHandler(
+      [hwnd](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        const std::string& method = call.method_name();
+        if (method == "startDrag") {
+          ReleaseCapture();
+          PostMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+          result->Success();
+        } else if (method == "minimize") {
+          ShowWindow(hwnd, SW_MINIMIZE);
+          result->Success();
+        } else if (method == "toggleMaximize") {
+          ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          bool maxed = (IsZoomed(hwnd) != FALSE);
+          g_last_maximized = maxed;
+          result->Success(flutter::EncodableValue(maxed));
+        } else if (method == "isMaximized") {
+          result->Success(flutter::EncodableValue(IsZoomed(hwnd) != FALSE));
+        } else if (method == "close") {
+          PostMessage(hwnd, WM_CLOSE, 0, 0);
+          result->Success();
+        } else {
+          result->NotImplemented();
+        }
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +209,17 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (g_fft_engine) {
+    g_fft_engine->Stop();
+    g_fft_engine.reset();
+  }
+  if (g_win_system) {
+    g_win_system->Shutdown();
+    g_win_system.reset();
+  }
+  g_system_channel.reset();
+  g_fft_channel.reset();
+  g_window_channel.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -61,7 +241,26 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (g_win_system) {
+    LRESULT sys_result = 0;
+    if (g_win_system->HandleMessage(hwnd, message, wparam, lparam, sys_result)) {
+      return sys_result;
+    }
+  }
+
   switch (message) {
+    case WM_SIZE: {
+      if (g_window_channel) {
+        bool maxed = (IsZoomed(hwnd) != FALSE);
+        if (maxed != g_last_maximized) {
+          g_last_maximized = maxed;
+          g_window_channel->InvokeMethod(
+              "maximizedChanged",
+              std::make_unique<flutter::EncodableValue>(maxed));
+        }
+      }
+      break;
+    }
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

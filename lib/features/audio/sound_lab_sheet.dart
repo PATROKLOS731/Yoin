@@ -6,6 +6,8 @@ import '../../core/theme/yoin_visual_settings.dart';
 import '../../engine/sound_lab_store.dart';
 import '../../engine/yoin_player.dart';
 import '../../widgets/yoin_skin_studio.dart';
+import '../../widgets/yoin_desktop_sound_lab.dart';
+import '../../widgets/yoin_mobile_sound_lab.dart';
 
 class SoundLabSheet extends ConsumerWidget {
   const SoundLabSheet({super.key});
@@ -86,6 +88,12 @@ class SoundLabSheet extends ConsumerWidget {
       );
     }
 
+    if (MediaQuery.sizeOf(context).width >= 900) {
+      return const YoinDesktopSoundLab();
+    }
+    return const YoinMobileSoundLab();
+
+    // ignore: dead_code
     return DraggableScrollableSheet(
       initialChildSize: 0.84,
       maxChildSize: 0.94,

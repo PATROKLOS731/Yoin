@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum YoinSkin { hifi, editorial, monolith, cyber, warm }
+enum YoinSkin { hifi, editorial, monolith, cyber, warm, phosphor, synthwave, obsidianGold, bloodMoon }
 
 enum YoinBackdropTheme { aurora, amoled }
 
@@ -24,6 +24,10 @@ class YoinVisualSettings {
   bool get isAmoled =>
       skin == YoinSkin.monolith ||
       skin == YoinSkin.cyber ||
+      skin == YoinSkin.phosphor ||
+      skin == YoinSkin.synthwave ||
+      skin == YoinSkin.obsidianGold ||
+      skin == YoinSkin.bloodMoon ||
       theme == YoinBackdropTheme.amoled;
   bool get isVinyl => artStyle == YoinArtStyle.vinyl;
   bool get isHifi => skin == YoinSkin.hifi;
@@ -31,6 +35,10 @@ class YoinVisualSettings {
   bool get isMonolith => skin == YoinSkin.monolith;
   bool get isCyber => skin == YoinSkin.cyber;
   bool get isWarm => skin == YoinSkin.warm;
+  bool get isPhosphor => skin == YoinSkin.phosphor;
+  bool get isSynthwave => skin == YoinSkin.synthwave;
+  bool get isObsidianGold => skin == YoinSkin.obsidianGold;
+  bool get isBloodMoon => skin == YoinSkin.bloodMoon;
 
   String get skinShortLabel => switch (skin) {
         YoinSkin.hifi => 'HI-FI',
@@ -38,6 +46,10 @@ class YoinVisualSettings {
         YoinSkin.monolith => 'MONO',
         YoinSkin.cyber => 'CYBER',
         YoinSkin.warm => 'WARM',
+        YoinSkin.phosphor => 'CRT',
+        YoinSkin.synthwave => 'SYNTH',
+        YoinSkin.obsidianGold => 'GOLD',
+        YoinSkin.bloodMoon => 'BLOOD',
       };
 
   String get skinFullName => switch (skin) {
@@ -46,6 +58,10 @@ class YoinVisualSettings {
         YoinSkin.monolith => 'Brutalist OLED Mono',
         YoinSkin.cyber => 'Neon Cyberdeck',
         YoinSkin.warm => 'Vintage Walnut Vinyl',
+        YoinSkin.phosphor => 'Phosphor CRT Terminal',
+        YoinSkin.synthwave => 'Outrun Synthwave Grid',
+        YoinSkin.obsidianGold => 'Obsidian 24K Gold',
+        YoinSkin.bloodMoon => 'Blood Moon Noir',
       };
 
   double get cardRadius => switch (skin) {
@@ -54,6 +70,10 @@ class YoinVisualSettings {
         YoinSkin.monolith => 0.0,
         YoinSkin.cyber => 4.0,
         YoinSkin.warm => 14.0,
+        YoinSkin.phosphor => 2.0,
+        YoinSkin.synthwave => 10.0,
+        YoinSkin.obsidianGold => 18.0,
+        YoinSkin.bloodMoon => 4.0,
       };
 
   YoinVisualSettings copyWith({
@@ -98,6 +118,10 @@ class YoinVisualSettingsNotifier extends Notifier<YoinVisualSettings> {
         'monolith' => YoinSkin.monolith,
         'cyber' => YoinSkin.cyber,
         'warm' => YoinSkin.warm,
+        'phosphor' => YoinSkin.phosphor,
+        'synthwave' => YoinSkin.synthwave,
+        'obsidianGold' => YoinSkin.obsidianGold,
+        'bloodMoon' => YoinSkin.bloodMoon,
         _ => YoinSkin.hifi,
       };
       state = YoinVisualSettings(

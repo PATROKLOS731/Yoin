@@ -609,6 +609,10 @@ class YoinSkinModeSwitcher extends StatelessWidget {
       YoinSkin.editorial => 'LUX',
       YoinSkin.monolith => 'MONO',
       YoinSkin.cyber => 'CYBER',
+      YoinSkin.phosphor => 'CRT',
+      YoinSkin.synthwave => 'SYNTH',
+      YoinSkin.obsidianGold => 'GOLD',
+      YoinSkin.bloodMoon => 'BLOOD',
       YoinSkin.warm => 'WARM',
     };
 
@@ -681,6 +685,38 @@ class YoinSkinGalleryPicker extends StatelessWidget {
       Color(0xFFE6A23C),
       Color(0xFFF4E8D4),
     ),
+    (
+      YoinSkin.phosphor,
+      'CRT',
+      'Phosphor OS',
+      Color(0xFF030D06),
+      Color(0xFF00FF66),
+      Color(0xFF00C853),
+    ),
+    (
+      YoinSkin.synthwave,
+      'SYNTH',
+      'Outrun Grid',
+      Color(0xFF140624),
+      Color(0xFFFF2A9D),
+      Color(0xFF00E5FF),
+    ),
+    (
+      YoinSkin.obsidianGold,
+      'GOLD',
+      '24K Atelier',
+      Color(0xFF120E08),
+      Color(0xFFFFD166),
+      Color(0xFFFFF3C4),
+    ),
+    (
+      YoinSkin.bloodMoon,
+      'BLOOD',
+      'Crimson Noir',
+      Color(0xFF140306),
+      Color(0xFFFF1E38),
+      Color(0xFF8A0318),
+    ),
   ];
 
   @override
@@ -703,7 +739,7 @@ class YoinSkinGalleryPicker extends StatelessWidget {
           final selected = visual.skin == skin;
 
           final Decoration cardDeco = switch (skin) {
-            YoinSkin.cyber => ShapeDecoration(
+            YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => ShapeDecoration(
                 color: bg,
                 shape: BeveledRectangleBorder(
                   borderRadius: const BorderRadius.only(
@@ -1092,7 +1128,7 @@ TextStyle yoinSkinTitleStyle({
         letterSpacing: 0.85,
         color: active ? Colors.black : Colors.white,
       ),
-    YoinSkin.cyber => TextStyle(
+    YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => TextStyle(
         fontFamily: 'monospace',
         fontSize: fontSize,
         fontWeight: FontWeight.w900,
@@ -1134,5 +1170,9 @@ Color yoinSkinBaseBg(YoinVisualSettings visual) => switch (visual.skin) {
       YoinSkin.editorial => YoinTheme.obsidian,
       YoinSkin.monolith => Colors.black,
       YoinSkin.cyber => YoinTheme.cyberBg,
+      YoinSkin.phosphor => const Color(0xFF020B05),
+      YoinSkin.synthwave => const Color(0xFF0D041A),
+      YoinSkin.obsidianGold => const Color(0xFF0A0805),
+      YoinSkin.bloodMoon => const Color(0xFF0B0204),
       YoinSkin.warm => YoinTheme.warmBg,
     };

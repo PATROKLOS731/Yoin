@@ -126,7 +126,11 @@ class FolderScanner {
   };
   static const _skipDirs = {
     'Android', 'Alarms', 'Notifications', 'Ringtones', '.thumbnails', 'cache',
+    'AppData', 'Application Data', 'ProgramData', 'Windows', r'$Recycle.Bin',
+    'System Volume Information', 'Temp', 'tmp', 'node_modules', '.git',
+    'Crashpad', 'Code Cache', 'GPUCache', 'DawnCache', 'ShaderCache',
   };
+  static final _numericDumpRe = RegExp(r'^\d{10,}$');
 
   static Future<YoinFolder> scanRoot(String rootPath) {
     return Isolate.run(() =>
@@ -159,7 +163,11 @@ class FolderScanner {
       if (name.startsWith('.')) continue;
 
       if (entity is Directory) {
-        if (!_skipDirs.contains(name)) dirs.add(entity);
+        final lowerName = name.toLowerCase();
+        final isSkipped = _skipDirs.contains(name) ||
+            _skipDirs.any((s) => s.toLowerCase() == lowerName) ||
+            (Platform.isWindows && lowerName == 'appdata');
+        if (!isSkipped) dirs.add(entity);
       } else if (entity is File) {
         if (_coverNames.contains(name.toLowerCase())) {
           coverPath ??= entity.path;
@@ -175,6 +183,8 @@ class FolderScanner {
       final isAudio = _audioExts.contains(ext);
       final isVideo = _videoExts.contains(ext);
       if (!isAudio && !isVideo) continue;
+      final baseCheck = p.basenameWithoutExtension(file.path);
+      if (Platform.isWindows && _numericDumpRe.hasMatch(baseCheck)) continue;
 
       final lrcCandidate = p.setExtension(file.path, '.lrc');
       final srtCandidate = p.setExtension(file.path, '.srt');

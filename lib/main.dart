@@ -14,6 +14,7 @@ import 'engine/album_order_resolver.dart';
 import 'engine/folder_blacklist_store.dart';
 import 'engine/folder_profile_store.dart';
 import 'engine/folder_scanner.dart';
+import 'engine/custom_folders_store.dart';
 import 'engine/folder_sort_store.dart';
 import 'engine/hybrid_folder_store.dart';
 import 'engine/media_name_cleaner.dart';
@@ -22,6 +23,7 @@ import 'engine/yoin_audio_handler.dart';
 import 'engine/yoin_db.dart';
 import 'engine/yoin_downloader.dart';
 import 'engine/yoin_player.dart';
+import 'engine/yoin_win_system.dart';
 import 'features/discover/discover_tab.dart';
 import 'features/library/library_tab.dart';
 import 'features/library/tag_cover_editor_sheet.dart';
@@ -39,6 +41,7 @@ import 'widgets/folder_mosaic_art.dart';
 import 'widgets/yoin_dock_chrome.dart';
 import 'widgets/yoin_skin_studio.dart';
 import 'widgets/yoin_ui_kit.dart';
+import 'widgets/yoin_desktop_shell.dart';
 import 'widgets/live_eq_bars.dart';
 import 'widgets/track_thumbnail.dart';
 
@@ -118,6 +121,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   String _trackFilter = 'all';
   TrackSortMode _sortMode = TrackSortMode.titleAsc;
   Map<String, TrackMetadata> _trackMetadata = const {};
+  List<String> _customFolders = const [];
   SavedAlbumOrder? _savedAlbumOrder;
   OrderMap _allSavedOrders = {};
   List<String> _customTrackOrder = const [];
@@ -174,6 +178,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handleDesktopKeyEvent);
     YoinDb.overridesVersion.addListener(_onOverridesVersionChanged);
     _bootInstantLibrary();
   }
@@ -181,6 +186,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   @override
   void dispose() {
     YoinDb.overridesVersion.removeListener(_onOverridesVersionChanged);
+    HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
     super.dispose();
   }
 
@@ -546,6 +552,95 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       ),
     );
   }
+  bool _handleDesktopKeyEvent(KeyEvent event) {
+    if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) {
+      return false;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+
+    // Never hijack Space/Arrows while typing in search or dialogs
+    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focusWidget is EditableText) return false;
+
+    final notifier = ref.read(yoinPlayerProvider.notifier);
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.space && event is KeyDownEvent) {
+      notifier.togglePlayPause();
+      return true;
+    }
+
+    if (key == LogicalKeyboardKey.arrowRight) {
+      if (HardwareKeyboard.instance.isShiftPressed && event is KeyDownEvent) {
+        notifier.next();
+      } else {
+        final pos = notifier.positionNotifier.value;
+        final dur = notifier.durationNotifier.value;
+        final nextPos = pos + const Duration(seconds: 5);
+        notifier.seek(dur > Duration.zero && nextPos > dur ? dur : nextPos);
+      }
+      return true;
+    }
+
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (HardwareKeyboard.instance.isShiftPressed && event is KeyDownEvent) {
+        notifier.previous();
+      } else {
+        final pos = notifier.positionNotifier.value;
+        final nextPos = pos - const Duration(seconds: 5);
+        notifier.seek(nextPos < Duration.zero ? Duration.zero : nextPos);
+      }
+      return true;
+    }
+
+    if (key == LogicalKeyboardKey.escape && event is KeyDownEvent) {
+      if (_morphKey.currentState?.isExpanded == true) {
+        _morphKey.currentState?.collapse();
+        return true;
+      }
+    }
+
+    return false;
+  }
+  Future<void> _addCustomFolderFlow() async {
+    String? picked = await CustomFoldersStore.pickFolderNative();
+    if (picked == null && mounted) {
+      final ctrl = TextEditingController();
+      picked = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Add Music Folder'),
+          content: TextField(
+            controller: ctrl,
+            decoration: const InputDecoration(hintText: r'D:\Music\Albums'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('Add'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (picked != null && picked.isNotEmpty) {
+      await CustomFoldersStore.addFolder(picked);
+      final updated = await CustomFoldersStore.load();
+      if (mounted) setState(() => _customFolders = updated);
+      await _initLibrary();
+    }
+  }
+
+  Future<void> _removeCustomFolderFlow(String path) async {
+    await CustomFoldersStore.removeFolder(path);
+    final updated = await CustomFoldersStore.load();
+    if (mounted) setState(() => _customFolders = updated);
+    await _initLibrary();
+  }
 
   Future<void> _initLibrary({bool silent = false}) async {
     if (!silent) {
@@ -578,10 +673,31 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       }
     }
 
+    final customPaths = await CustomFoldersStore.load();
+    if (mounted) _customFolders = customPaths;
     final rootPath = Platform.isAndroid
         ? '/storage/emulated/0'
         : Platform.environment['USERPROFILE'] ?? '.';
-    final root = await FolderScanner.scanRoot(rootPath);
+
+    late final YoinFolder root;
+    if (customPaths.isNotEmpty) {
+      final scanned = <YoinFolder>[];
+      for (final cp in customPaths) {
+        if (Directory(cp).existsSync()) {
+          scanned.add(await FolderScanner.scanRoot(cp));
+        }
+      }
+      final total = scanned.fold<int>(0, (sum, f) => sum + f.totalTracks);
+      root = YoinFolder(
+        name: 'Library',
+        path: rootPath,
+        subfolders: scanned,
+        tracks: const [],
+        totalTracks: total,
+      );
+    } else {
+      root = await FolderScanner.scanRoot(rootPath);
+    }
     await YoinDb.saveCachedLibrary(root);
 
     if (!mounted) return;
@@ -1396,8 +1512,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                 },
                 childCount: visibleSubs.length,
               ),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 235,
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
                 childAspectRatio: 0.94,
@@ -1646,6 +1761,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
     final accent = YoinTheme.skinAccent(visual, colors);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
+    final isDesktopWide = MediaQuery.sizeOf(context).width >= 900;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -1686,6 +1802,164 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                 colorC: colors[2],
               ),
 
+            YoinWinSystemBridge(
+              track: playerState.currentTrack,
+              artBytes: playerState.currentArtBytes,
+              isPlaying: playerState.isPlaying,
+              notifier: playerNotifier,
+            ),
+
+            if (isDesktopWide)
+              YoinDesktopShell(
+                tabIndex: _tabIndex,
+                onSelectTab: (i) => setState(() => _tabIndex = i),
+                visual: visual,
+                accent: accent,
+                shaderColors: colors,
+                customFolders: _customFolders,
+                onAddCustomFolder: _addCustomFolderFlow,
+                onOpenSearch: () => _openGlobalSearch(accent, playerNotifier),
+                currentTrack: playerState.currentTrack,
+                artBytes: playerState.currentArtBytes,
+                isPlaying: playerState.isPlaying,
+                onTogglePlay: () => playerNotifier.togglePlayPause(),
+                onNext: () => playerNotifier.next(),
+                onPrev: () => playerNotifier.previous(),
+                onExpandPlayer: () => _morphKey.currentState?.expand(),
+                positionListenable: playerNotifier.positionNotifier,
+                durationListenable: playerNotifier.durationNotifier,
+                onSeek: playerNotifier.seek,
+                isShuffle: playerState.isShuffle,
+                repeatMode: playerState.repeatMode,
+                isFavorite: playerState.isFavorite,
+                onToggleShuffle: playerNotifier.toggleShuffle,
+                onCycleRepeat: playerNotifier.cycleRepeat,
+                onToggleFavorite: playerNotifier.toggleFavoriteCurrent,
+                volumeStream: ref.read(yoinCorePlayerProvider).stream.volume,
+                initialVolume: ref.read(yoinCorePlayerProvider).state.volume,
+                onVolumeChanged: (v) => ref.read(yoinCorePlayerProvider).setVolume(v),
+                onCycleSkin: () => ref.read(yoinVisualSettingsProvider.notifier).cycleSkin(),
+                body:             SafeArea(
+              bottom: false,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ZERO-OVERFLOW Top Bar + 1-Tap 3-Skin Switcher
+                  if (_tabIndex == 1 || _tabIndex == 2) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                      child: Row(
+                        children: [
+                          Text(
+                            visual.isCyber
+                                ? (_tabIndex == 1 ? '// FOLDERS' : '// LIBRARY')
+                                : (visual.isMonolith || visual.isHifi)
+                                    ? (_tabIndex == 1 ? 'FOLDERS' : 'LIBRARY')
+                                    : (_tabIndex == 1 ? 'Folders' : 'Library'),
+                            style: yoinSkinTitleStyle(
+                              visual: visual,
+                              accent: accent,
+                              fontSize: visual.isMonolith ? 20 : 23,
+                              active: false,
+                            ),
+                          ),
+                          const Spacer(),
+                          YoinCompactIconBtn(
+                            icon: Icons.search_rounded,
+                            visual: visual,
+                            accent: accent,
+                            onTap: () =>
+                                _openGlobalSearch(accent, playerNotifier),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (visual.isMonolith)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: Colors.white.withValues(alpha: 0.24),
+                      ),
+                  ],
+                  // Active Tab Content
+                  Expanded(
+                    child: IndexedStack(
+                      index: _tabIndex,
+                      children: [
+                        HomeScreen(
+                          folders: rootFolder?.subfolders ?? const [],
+                          allTracks:
+                              rootFolder?.allTracksRecursive ?? const [],
+                          savedOrders: _allSavedOrders,
+                          overrides: _overrides,
+                          onOpenFolder: (folder) {
+                            final trail = rootFolder != null
+                                ? _findFolderTrail(rootFolder, folder.path)
+                                : null;
+                            setState(() {
+                              _tabIndex = 1;
+                              if (trail != null && trail.isNotEmpty) {
+                                _breadcrumbs
+                                  ..clear()
+                                  ..addAll(trail);
+                              }
+                            });
+                            _loadCurrentFolderProfile();
+                          },
+                          onOpenLibrary: () => setState(() => _tabIndex = 2),
+                          customFolders: _customFolders,
+                          onAddCustomFolder: _addCustomFolderFlow,
+                          onRemoveCustomFolder: _removeCustomFolderFlow,
+                          onOpenWrapped: _openWrappedPage,
+                          onOpenDiscover: () => _openDiscoverPage(rootFolder),
+                          onOpenSearch: () =>
+                              _openGlobalSearch(accent, playerNotifier),
+                          onOpenDriveMode: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const DriveModeScreen(),
+                            ),
+                          ),
+                          onExpandPlayer: () =>
+                              _morphKey.currentState?.expand(),
+                        ),
+                        _buildFoldersTab(
+                          currentFolder,
+                          playerState,
+                          playerNotifier,
+                          visual,
+                          accent,
+                        ),
+                        const VibeLibraryWrapper(child: LibraryTab()),
+                        SettingsScreen(
+                          embedded: true,
+                          currentFolder: currentFolder,
+          onWifiDrop: () {
+            if (currentFolder != null) _openWifiDrop(currentFolder);
+          },
+          onBatchSync: () {
+            if (currentFolder != null) _batchAutoFillFolder(currentFolder);
+          },
+          onAutoOrder: () {
+            if (currentFolder != null) _autoFetchAlbumOrder(currentFolder);
+          },
+          onRescan: () => _initLibrary(silent: false),
+          onDataChanged: () async {
+            await _loadFilterAndOverrides();
+            await _loadCurrentFolderProfile();
+            await ref
+                .read(yoinPlayerProvider.notifier)
+                .refreshCurrentMetadata();
+          },
+        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+              )
+            else
             SafeArea(
               bottom: false,
               child: Column(
@@ -1754,6 +2028,9 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                             _loadCurrentFolderProfile();
                           },
                           onOpenLibrary: () => setState(() => _tabIndex = 2),
+                          customFolders: _customFolders,
+                          onAddCustomFolder: _addCustomFolderFlow,
+                          onRemoveCustomFolder: _removeCustomFolderFlow,
                           onOpenWrapped: _openWrappedPage,
                           onOpenDiscover: () => _openDiscoverPage(rootFolder),
                           onOpenSearch: () =>
@@ -1804,6 +2081,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             ),
 
             // Smooth Bottom Fade Scrim (Skin-Matched)
+            if (!isDesktopWide)
             Positioned(
               left: 0,
               right: 0,
@@ -1836,6 +2114,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
             ),
 
             // Skin-Aware Floating Capsule / Flush MONO Console Navigation Dock
+            if (!isDesktopWide)
             Positioned(
             left: visual.isMonolith ? 0 : YoinDockMetrics.horizontalMargin,
             right: visual.isMonolith ? 0 : YoinDockMetrics.horizontalMargin,
@@ -1897,12 +2176,14 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
           // True Physics Morphing Mini-to-Full Player (Topmost Layer)
           MorphingPlayerOverlay(
             key: _morphKey,
-            bottomDockClearance: bottomInset +
-                (visual.isMonolith
-                    ? 0.0
-                    : (YoinDockMetrics.bottomMargin + 1.0)) +
-                YoinDockMetrics.navStripHeight +
-                YoinDockMetrics.dividerHeight,
+            bottomDockClearance: isDesktopWide
+                ? -220.0
+                : (bottomInset +
+                    (visual.isMonolith
+                        ? 0.0
+                        : (YoinDockMetrics.bottomMargin + 1.0)) +
+                    YoinDockMetrics.navStripHeight +
+                    YoinDockMetrics.dividerHeight),
           ),
           ],
         ),

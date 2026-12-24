@@ -23,6 +23,10 @@ class AppearanceSheet extends ConsumerWidget {
     final borderCol = switch (visual.skin) {
       YoinSkin.monolith => Colors.white,
       YoinSkin.cyber => YoinTheme.cyberCyan,
+      YoinSkin.phosphor => YoinTheme.phosphorGreen,
+      YoinSkin.synthwave => YoinTheme.synthPink,
+      YoinSkin.obsidianGold => YoinTheme.gold24k,
+      YoinSkin.bloodMoon => YoinTheme.bloodCrimson,
       YoinSkin.warm => YoinTheme.warmBrass.withValues(alpha: 0.72),
       YoinSkin.hifi => YoinTheme.hifiOrange.withValues(alpha: 0.55),
       YoinSkin.editorial => Colors.white.withValues(alpha: 0.18),
@@ -34,8 +38,11 @@ class AppearanceSheet extends ConsumerWidget {
         'Frosted liquid glass capsules, full-bleed art & fluid aurora motion',
       YoinSkin.monolith =>
         'Pure #000000 OLED, 1px Swiss wireframes & inverted active ledger',
-      YoinSkin.cyber =>
-        'Beveled cut-corner HUD cartridges, CRT scanlines & neon spectrum',
+      YoinSkin.cyber => 'Beveled cut-corner HUD cartridges & dual-tone neon spectrum',
+      YoinSkin.phosphor => 'Green phosphor CRT terminal, scanlines & oscilloscope',
+      YoinSkin.synthwave => 'Outrun retro sunset grid & twin vertical neon EQ towers',
+      YoinSkin.obsidianGold => '24K gold atelier hairlines, spotlight & liquid ribbon',
+      YoinSkin.bloodMoon => 'Tactical crimson noir reticles & seismic heartbeat wave',
       YoinSkin.warm =>
         '1970s walnut lounge, brass LP sleeves, serif type & spinning vinyl',
     };

@@ -29,6 +29,9 @@ class HomeScreen extends ConsumerWidget {
     required this.onOpenSearch,
     required this.onOpenDriveMode,
     required this.onExpandPlayer,
+    this.onAddCustomFolder,
+    this.customFolders = const [],
+    this.onRemoveCustomFolder,
   });
 
   final List<YoinFolder> folders;
@@ -42,6 +45,9 @@ class HomeScreen extends ConsumerWidget {
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenDriveMode;
   final VoidCallback onExpandPlayer;
+  final VoidCallback? onAddCustomFolder;
+  final List<String> customFolders;
+  final ValueChanged<String>? onRemoveCustomFolder;
 
   String _greeting(YoinVisualSettings visual) {
     if (visual.isMonolith) return 'OFFLINE CONSOLE';
@@ -196,6 +202,74 @@ class HomeScreen extends ConsumerWidget {
           ),
         ),
 
+        // Custom Folders Manager (Mobile / Compact only — Desktop uses Sidebar)
+        if (MediaQuery.sizeOf(context).width < 900)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: isMono
+                    ? const Color(0xFF111318)
+                    : Colors.white.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(isMono ? 0 : 16),
+                border: Border.all(
+                  color: accent.withValues(alpha: isMono ? 0.45 : 0.25),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.create_new_folder_rounded, color: accent, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isMono ? 'CUSTOM LIBRARY FOLDERS' : 'Custom Library Folders',
+                          style: TextStyle(
+                            fontFamily: isMonoFont ? 'monospace' : null,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: Colors.black,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: onAddCustomFolder,
+                        icon: const Icon(Icons.folder_open_rounded, size: 16),
+                        label: const Text(
+                          'Add Folder',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (customFolders.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: customFolders.map((fp) {
+                        final label = fp.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).lastOrNull ?? fp;
+                        return InputChip(
+                          label: Text(label, style: const TextStyle(fontSize: 11.5)),
+                          onDeleted: onRemoveCustomFolder == null ? null : () => onRemoveCustomFolder!(fp),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
         // 1. Hero "Jump Back In" / Resume Card
         SliverToBoxAdapter(
           child: Padding(
@@ -243,13 +317,16 @@ class HomeScreen extends ConsumerWidget {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-            child: GridView.count(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              crossAxisCount: 2,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 2.65,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 820;
+                return GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: isWide ? 4 : 2,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: isWide ? 2.85 : 2.65,
               children: [
                 _QuickTile(
                   icon: Icons.shuffle_rounded,
@@ -289,7 +366,8 @@ class HomeScreen extends ConsumerWidget {
                   onTap: onOpenDriveMode,
                 ),
               ],
-            ),
+                );
+              },            ),
           ),
         ),
 

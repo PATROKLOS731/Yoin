@@ -454,12 +454,12 @@ class _WaveformBarPainter extends CustomPainter {
 
     final n = peaks.length;
     final slotW = size.width / n;
-    final barW = switch (skin) { YoinSkin.monolith => (slotW * 0.28).clamp(1.4, 2.2), YoinSkin.cyber => (slotW * 0.42).clamp(1.8, 3.2), YoinSkin.hifi => (slotW * 0.64).clamp(2.2, 4.6), YoinSkin.warm => (slotW * 0.58).clamp(2.2, 4.2), YoinSkin.editorial => (slotW * 0.52).clamp(2.0, 4.0) };
+    final barW = switch (skin) { YoinSkin.monolith => (slotW * 0.28).clamp(1.4, 2.2), YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => (slotW * 0.42).clamp(1.8, 3.2), YoinSkin.hifi => (slotW * 0.64).clamp(2.2, 4.6), YoinSkin.warm => (slotW * 0.58).clamp(2.2, 4.2), YoinSkin.editorial => (slotW * 0.52).clamp(2.0, 4.0) };
     final radius = switch (skin) {
       YoinSkin.editorial => Radius.circular(barW),
       YoinSkin.warm => Radius.circular(barW * 0.65),
       YoinSkin.hifi => const Radius.circular(1.2),
-      YoinSkin.monolith || YoinSkin.cyber => Radius.zero,
+      YoinSkin.monolith || YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => Radius.zero,
     };
 
     final playedX = size.width * progress;
@@ -482,6 +482,10 @@ class _WaveformBarPainter extends CustomPainter {
     final glowColor = switch (skin) {
       YoinSkin.monolith => YoinTheme.monoRed,
       YoinSkin.cyber => YoinTheme.cyberMagenta,
+      YoinSkin.phosphor => YoinTheme.phosphorGreen,
+      YoinSkin.synthwave => YoinTheme.synthCyan,
+      YoinSkin.obsidianGold => YoinTheme.gold24k,
+      YoinSkin.bloodMoon => YoinTheme.bloodCrimson,
       YoinSkin.warm => YoinTheme.warmBrass,
       _ => accent,
     };
@@ -531,6 +535,10 @@ class _WaveformBarPainter extends CustomPainter {
     final needleColor = switch (skin) {
       YoinSkin.monolith => YoinTheme.monoRed,
       YoinSkin.cyber => YoinTheme.cyberMagenta,
+      YoinSkin.phosphor => YoinTheme.phosphorGreen,
+      YoinSkin.synthwave => YoinTheme.synthCyan,
+      YoinSkin.obsidianGold => YoinTheme.gold24k,
+      YoinSkin.bloodMoon => YoinTheme.bloodCrimson,
       YoinSkin.warm => YoinTheme.warmCream,
       _ => Colors.white,
     };

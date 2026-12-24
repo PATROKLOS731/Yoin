@@ -16,6 +16,11 @@ class YoinTheme {
   static const warmBrass = Color(0xFFE6A23C);
   static const warmCream = Color(0xFFF4E8D4);
   static const dockBg = Color(0xF50B0E1A);
+  static const phosphorGreen = Color(0xFF00FF66);
+  static const synthPink = Color(0xFFFF2A9D);
+  static const synthCyan = Color(0xFF00E5FF);
+  static const gold24k = Color(0xFFFFD166);
+  static const bloodCrimson = Color(0xFFFF1E38);
 
   static Color accentFrom(List<Color> palette) {
     final base = palette.length > 1 ? palette[1] : const Color(0xFF22D3EE);
@@ -36,6 +41,10 @@ class YoinTheme {
       YoinSkin.cyber => cyberCyan,
       YoinSkin.warm => warmBrass,
       YoinSkin.editorial => accentFrom(palette),
+      YoinSkin.phosphor => phosphorGreen,
+      YoinSkin.synthwave => synthPink,
+      YoinSkin.obsidianGold => gold24k,
+      YoinSkin.bloodMoon => bloodCrimson,
     };
   }
 
@@ -46,6 +55,10 @@ class YoinTheme {
       YoinSkin.hifi => 6.0,
       YoinSkin.warm => 12.0,
       YoinSkin.editorial => 22.0,
+      YoinSkin.phosphor => 2.0,
+      YoinSkin.synthwave => 8.0,
+      YoinSkin.obsidianGold => 14.0,
+      YoinSkin.bloodMoon => 3.0,
     };
   }
 
@@ -127,6 +140,83 @@ class YoinTheme {
               color: Colors.black.withValues(alpha: 0.50),
               blurRadius: 12,
               offset: const Offset(0, 5),
+            ),
+          ],
+        );
+      case YoinSkin.phosphor:
+        return BoxDecoration(
+          color: tint ?? const Color(0xFF030C06),
+          borderRadius: BorderRadius.circular(r),
+          border: Border.all(
+            color: borderColor ?? phosphorGreen.withValues(alpha: 0.45),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: phosphorGreen.withValues(alpha: 0.14),
+              blurRadius: 18,
+            ),
+          ],
+        );
+      case YoinSkin.synthwave:
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(r),
+          gradient: tint != null
+              ? null
+              : const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF1A092B), Color(0xFF0B0618)],
+                ),
+          color: tint,
+          border: Border.all(
+            color: borderColor ?? synthPink.withValues(alpha: 0.52),
+            width: 1.1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: synthCyan.withValues(alpha: 0.16),
+              blurRadius: 20,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        );
+      case YoinSkin.obsidianGold:
+        return BoxDecoration(
+          borderRadius: BorderRadius.circular(r),
+          gradient: tint != null
+              ? null
+              : const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF14110B), Color(0xFF070604)],
+                ),
+          color: tint,
+          border: Border.all(
+            color: borderColor ?? gold24k.withValues(alpha: 0.42),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: gold24k.withValues(alpha: 0.12),
+              blurRadius: 22,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        );
+      case YoinSkin.bloodMoon:
+        return BoxDecoration(
+          color: tint ?? const Color(0xFF0D0406),
+          borderRadius: BorderRadius.circular(r),
+          border: Border.all(
+            color: borderColor ?? bloodCrimson.withValues(alpha: 0.50),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: bloodCrimson.withValues(alpha: 0.18),
+              blurRadius: 20,
+              offset: const Offset(0, 4),
             ),
           ],
         );

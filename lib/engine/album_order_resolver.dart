@@ -76,7 +76,12 @@ class AlbumOrderResolver {
       final artist =
           overrides[t.path]?.customArtist ?? t.artistOverride ?? parsed.artist;
       if (artist != null && artist.trim().length >= 2) {
-        final key = artist.trim();
+        final primary = artist
+            .trim()
+            .split(RegExp(r'\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*', caseSensitive: false))
+            .first
+            .trim();
+        final key = primary.length >= 2 ? primary : artist.trim();
         artistVotes[key] = (artistVotes[key] ?? 0) + 1;
       }
     }
@@ -95,7 +100,7 @@ class AlbumOrderResolver {
     if (manualQ.isEmpty && audioTracks.length >= 5 && artistVotes.length >= 4) {
       final totalVoted = artistVotes.values.fold<int>(0, (a, b) => a + b);
       final topVotes = artistVotes.values.reduce((a, b) => a > b ? a : b);
-      if (totalVoted > 0 && (topVotes / totalVoted) < 0.45) {
+      if (totalVoted > 0 && (topVotes / totalVoted) < 0.30) {
         return null;
       }
     }

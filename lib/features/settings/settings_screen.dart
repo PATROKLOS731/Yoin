@@ -484,6 +484,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             context: context,
                             isScrollControlled: true,
                             backgroundColor: Colors.transparent,
+                            constraints: const BoxConstraints(maxWidth: 1080),
                             builder: (_) => const SoundLabSheet(),
                           ),
                         ),

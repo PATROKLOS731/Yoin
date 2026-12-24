@@ -21,6 +21,8 @@ import '../../engine/yoin_db.dart';
 import '../../engine/yoin_player.dart';
 import '../../widgets/marquee_text.dart';
 import '../../widgets/track_thumbnail.dart';
+import '../../widgets/yoin_desktop_player_stage.dart';
+import '../../widgets/yoin_desktop_full_player.dart';
 import '../audio/sound_lab_sheet.dart';
 import '../discover/download_folder_sheet.dart';
 import '../library/vibe_tag_sheet.dart';
@@ -1027,7 +1029,7 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                         decoration: BoxDecoration(
                           color: switch (visual.skin) {
                             YoinSkin.hifi => accent,
-                            YoinSkin.cyber => YoinTheme.cyberCyan,
+                            YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => YoinTheme.cyberCyan,
                             YoinSkin.warm => YoinTheme.warmBrass,
                             _ => Colors.white,
                           },
@@ -1159,7 +1161,69 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
           isFramed ? 26 : 20,
           isFramed ? 14 : 6,
         ),
-        child: Column(
+        child: screen.width >= 900
+        ? YoinDesktopFullPlayer(
+            track: track,
+            title: title,
+            subtitle: sub,
+            folderLabel: folderLabel,
+            artBytes: state.currentArtBytes,
+            shaderColors: state.shaderColors,
+            isPlaying: state.isPlaying,
+            isShuffle: state.isShuffle,
+            repeatMode: state.repeatMode,
+            isFavorite: state.isFavorite,
+            accent: accent,
+            secondaryAccent: secondaryAccent,
+            visual: visual,
+            queue: state.queue,
+            currentIndex: state.currentIndex,
+            positionListenable: notifier.positionNotifier,
+            durationListenable: notifier.durationNotifier,
+            volumeStream: ref.read(yoinCorePlayerProvider).stream.volume,
+            initialVolume: ref.read(yoinCorePlayerProvider).state.volume,
+            onVolumeChanged: (v) => ref.read(yoinCorePlayerProvider).setVolume(v),
+            onTogglePlay: notifier.togglePlayPause,
+            onNext: notifier.next,
+            onPrev: notifier.previous,
+            onSeek: notifier.seek,
+            onToggleShuffle: notifier.toggleShuffle,
+            onCycleRepeat: notifier.cycleRepeat,
+            onToggleFavorite: notifier.toggleFavoriteCurrent,
+            onSelectQueueIndex: notifier.jumpToQueueIndex,
+            onCycleSkin: () => ref.read(yoinVisualSettingsProvider.notifier).cycleSkin(),
+            onCollapse: collapse,
+            onOpenTools: () => _openPlayerToolsSheet(
+              context: context,
+              state: state,
+              visual: visual,
+              notifier: notifier,
+              track: track,
+              accent: accent,
+            ),
+            lyricsWidget: ValueListenableBuilder<Duration>(
+              valueListenable: notifier.positionNotifier,
+              builder: (_, pos, _) => KineticLyricsView(
+                lines: state.lyrics,
+                isSynced: state.lyricsSynced,
+                position: pos,
+                onSeek: notifier.seek,
+                onRetryFetch: () => notifier.fetchLyricsOnline(forceRetry: true),
+                isFetching: state.isFetchingLyrics,
+                trackTitle: title,
+                artistName: sub,
+                accentColor: accent,
+                artBytes: state.currentArtBytes,
+                offsetMs: state.lyricsOffsetMs,
+                onAdjustOffset: notifier.adjustLyricsOffset,
+                onResetOffset: notifier.resetLyricsOffset,
+                trackDuration: notifier.durationNotifier.value,
+                onPickCandidate: notifier.applyPickedLyrics,
+                onClearLyrics: notifier.clearCurrentLyrics,
+              ),
+            ),
+          )
+        : Column(
           children: [
             // =================================================================
             // TOP BAR: Compact Immersive Header (Lyrics) OR Minimal Header
@@ -1356,7 +1420,43 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
             // CENTER STAGE: Full-Height Immersive Lyrics OR Clean Cover Art
             // =================================================================
             Expanded(
-              child: AnimatedSwitcher(
+              child: screen.width >= 900
+                  ? YoinDesktopPlayerStage(
+                      track: track,
+                      title: title,
+                      subtitle: sub,
+                      artBytes: state.currentArtBytes,
+                      isPlaying: state.isPlaying,
+                      accent: accent,
+                      secondaryAccent: secondaryAccent,
+                      visual: visual,
+                      queue: state.queue,
+                      currentIndex: state.currentIndex,
+                      onSelectQueueIndex: (idx) => notifier.playTracks(state.queue, startIndex: idx),
+                      lyricsWidget: ValueListenableBuilder<Duration>(
+                        valueListenable: notifier.positionNotifier,
+                        builder: (_, pos, _) => KineticLyricsView(
+                          lines: state.lyrics,
+                          isSynced: state.lyricsSynced,
+                          position: pos,
+                          onSeek: notifier.seek,
+                          onRetryFetch: () =>
+                              notifier.fetchLyricsOnline(forceRetry: true),
+                          isFetching: state.isFetchingLyrics,
+                          trackTitle: title,
+                          artistName: sub,
+                          accentColor: accent,
+                          artBytes: state.currentArtBytes,
+                          offsetMs: state.lyricsOffsetMs,
+                          onAdjustOffset: notifier.adjustLyricsOffset,
+                          onResetOffset: notifier.resetLyricsOffset,
+                          trackDuration: notifier.durationNotifier.value,
+                          onPickCandidate: notifier.applyPickedLyrics,
+                          onClearLyrics: notifier.clearCurrentLyrics,
+                        ),
+                      ),
+                    )
+                  : AnimatedSwitcher(
                 duration: const Duration(milliseconds: 240),
                 child: _showLyrics
                     ? Padding(
@@ -1503,14 +1603,14 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                     decoration: BoxDecoration(
                                       color: switch (visual.skin) {
                                         YoinSkin.monolith => Colors.black,
-                                        YoinSkin.cyber => const Color(0xFF070E1F),
+                                        YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => const Color(0xFF070E1F),
                                         YoinSkin.warm => const Color(0xFF1E140D),
                                         _ => const Color(0xFF171920),
                                       },
                                       borderRadius: BorderRadius.circular(
                                         switch (visual.skin) {
                                           YoinSkin.monolith => 0,
-                                          YoinSkin.cyber => 4,
+                                          YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => 4,
                                           YoinSkin.warm => 14,
                                           _ => 8,
                                         },
@@ -1519,7 +1619,7 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                         color: switch (visual.skin) {
                                           YoinSkin.monolith =>
                                             Colors.white.withValues(alpha: 0.35),
-                                          YoinSkin.cyber => YoinTheme.cyberCyan,
+                                          YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => YoinTheme.cyberCyan,
                                           YoinSkin.warm => YoinTheme.warmBrass
                                               .withValues(alpha: 0.72),
                                           _ => Colors.white
@@ -1561,7 +1661,7 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                       YoinSkin.hifi => FftStripStyle.hifiLed,
                                       YoinSkin.monolith =>
                                         FftStripStyle.monolithBrutal,
-                                      YoinSkin.cyber => FftStripStyle.cyberNeon,
+                                      YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => FftStripStyle.cyberNeon,
                                       YoinSkin.warm => FftStripStyle.warmAnalog,
                                       YoinSkin.editorial =>
                                         FftStripStyle.luxAurora,
@@ -1997,14 +2097,14 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                       decoration: BoxDecoration(
                         color: switch (visual.skin) {
                           YoinSkin.hifi => accent,
-                          YoinSkin.cyber => YoinTheme.cyberCyan,
+                          YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => YoinTheme.cyberCyan,
                           YoinSkin.warm => YoinTheme.warmBrass,
                           _ => Colors.white,
                         },
                         borderRadius: BorderRadius.circular(
                           switch (visual.skin) {
                             YoinSkin.monolith => 0,
-                            YoinSkin.cyber => 4,
+                            YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => 4,
                             YoinSkin.hifi => 8,
                             YoinSkin.warm => 99,
                             YoinSkin.editorial => state.isPlaying ? 22 : 34,
@@ -2074,6 +2174,7 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                       context: context,
                       isScrollControlled: true,
                       backgroundColor: Colors.transparent,
+                      constraints: const BoxConstraints(maxWidth: 1080),
                       builder: (_) => const SoundLabSheet(),
                     ),
                     icon: Icon(
