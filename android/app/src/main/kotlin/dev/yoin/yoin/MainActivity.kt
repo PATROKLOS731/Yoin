@@ -17,6 +17,7 @@ import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.media.audiofx.Visualizer
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -348,6 +349,21 @@ class MainActivity : AudioServiceActivity() {
                         bgExecutor.execute {
                             val saved = savePngToGallery(bytes, filename)
                             mainHandler.post { result.success(saved) }
+                        }
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Throwable) {
+                            result.success(false)
                         }
                     }
                     else -> result.notImplemented()

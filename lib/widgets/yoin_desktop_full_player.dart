@@ -47,6 +47,7 @@ class YoinDesktopFullPlayer extends StatefulWidget {
     required this.onCollapse,
     required this.onOpenTools,
     required this.lyricsWidget,
+    this.immersiveLyricsBuilder,
   });
 
   final YoinTrack track;
@@ -81,6 +82,7 @@ class YoinDesktopFullPlayer extends StatefulWidget {
   final VoidCallback onCollapse;
   final VoidCallback onOpenTools;
   final Widget lyricsWidget;
+  final Widget Function(VoidCallback onExit)? immersiveLyricsBuilder;
 
   @override
   State<YoinDesktopFullPlayer> createState() => _YoinDesktopFullPlayerState();
@@ -94,6 +96,7 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
   Offset _pointerNorm = Offset.zero;
   bool _hoverArt = false;
   bool _showQueue = false;
+  bool _immersiveLyrics = false;
 
   @override
   void initState() {
@@ -776,6 +779,13 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
 
           if (!isMono) const Positioned.fill(child: YoinGrainOverlay(opacity: 0.025)),
 
+          if (_immersiveLyrics && widget.immersiveLyricsBuilder != null)
+            Positioned.fill(
+              child: widget.immersiveLyricsBuilder!(
+                () => setState(() => _immersiveLyrics = false),
+              ),
+            )
+          else
           // 2. Main 3-Zone Studio Architecture (Top Hardware Bar + Split Stage + Console Deck)
           Column(
             children: [
@@ -820,6 +830,49 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
                       ],
                     ),
                     const Expanded(child: YoinWindowDragArea(height: 36)),
+                    if (widget.immersiveLyricsBuilder != null) ...[
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => setState(() => _immersiveLyrics = true),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: isMono
+                                  ? Colors.black
+                                  : Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(spec.controlRadius),
+                              border: Border.all(
+                                color: spec.accent.withValues(alpha: 0.58),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.open_in_full_rounded,
+                                  size: 13.5,
+                                  color: spec.accent,
+                                ),
+                                const SizedBox(width: 7),
+                                Text(
+                                  'IMMERSIVE',
+                                  style: TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 1.1,
+                                    color: spec.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
                     // 1-Click Live Theme Switcher directly inside Full Player
                     MouseRegion(
                       cursor: SystemMouseCursors.click,

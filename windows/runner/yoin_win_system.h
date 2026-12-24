@@ -36,6 +36,7 @@ class WinSystemIntegration {
  public:
   static constexpr UINT kMsgTrayIcon = WM_APP + 201;
   static constexpr UINT kMsgMediaCmd = WM_APP + 202;
+  static constexpr ULONG_PTR kCopyDataOpenFiles = 0x594F494E;
 
   static constexpr UINT kThumbPrevId = 1001;
   static constexpr UINT kThumbPlayPauseId = 1002;
@@ -57,6 +58,7 @@ class WinSystemIntegration {
   };
 
   using CommandCallback = std::function<void(const std::string&)>;
+  using OpenFilesCallback = std::function<void(const std::vector<std::string>&)>;
 
   WinSystemIntegration() = default;
   ~WinSystemIntegration() { Shutdown(); }
@@ -75,6 +77,7 @@ class WinSystemIntegration {
     AddTrayIcon();
     InitSmtc();
     InitTaskbar();
+    DragAcceptFiles(hwnd_, TRUE);
   }
 
   void Shutdown() {
@@ -98,12 +101,26 @@ class WinSystemIntegration {
       taskbar_.Reset();
     }
 
+    if (hwnd_ != nullptr) {
+      DragAcceptFiles(hwnd_, FALSE);
+    }
     RemoveTrayIcon();
     DestroyGlyphIcons();
     hwnd_ = nullptr;
   }
 
   void SetCloseToTray(bool enabled) { close_to_tray_ = enabled; }
+
+  void SetOpenFilesCallback(OpenFilesCallback cb) {
+    on_open_files_ = std::move(cb);
+  }
+
+  void OpenExternalUrl(const std::string& url) {
+    if (url.empty()) return;
+    std::wstring wide = Utf8ToWide(url);
+    if (wide.empty()) return;
+    ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
 
   void ShowAndFocus() {
     if (hwnd_ == nullptr) return;
@@ -233,6 +250,60 @@ class WinSystemIntegration {
         out_result = 0;
         return true;
 
+      case WM_COPYDATA: {
+        const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+        if (cds != nullptr && cds->dwData == kCopyDataOpenFiles) {
+          ShowAndFocus();
+          if (cds->cbData > 0 && cds->lpData != nullptr && on_open_files_) {
+            std::string payload(reinterpret_cast<const char*>(cds->lpData),
+                                static_cast<size_t>(cds->cbData));
+            std::vector<std::string> paths;
+            size_t start = 0;
+            while (start < payload.size()) {
+              size_t end = payload.find('\n', start);
+              if (end == std::string::npos) end = payload.size();
+              if (end > start) {
+                paths.push_back(payload.substr(start, end - start));
+              }
+              start = end + 1;
+            }
+            if (!paths.empty()) {
+              on_open_files_(paths);
+            }
+          }
+          out_result = TRUE;
+          return true;
+        }
+        break;
+      }
+
+      case WM_DROPFILES: {
+        HDROP hdrop = reinterpret_cast<HDROP>(wparam);
+        if (hdrop != nullptr) {
+          const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+          std::vector<std::string> paths;
+          paths.reserve(count);
+          for (UINT i = 0; i < count; ++i) {
+            const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+            if (len > 0) {
+              std::wstring buf(len + 1, L'\0');
+              if (DragQueryFileW(hdrop, i, &buf[0], len + 1) > 0) {
+                buf.resize(len);
+                std::string u8 = WideToUtf8(buf);
+                if (!u8.empty()) paths.push_back(std::move(u8));
+              }
+            }
+          }
+          DragFinish(hdrop);
+          if (!paths.empty() && on_open_files_) {
+            ShowAndFocus();
+            on_open_files_(paths);
+          }
+        }
+        out_result = 0;
+        return true;
+      }
+
       case kMsgMediaCmd:
         DispatchMediaCommand(wparam);
         out_result = 0;
@@ -325,6 +396,19 @@ class WinSystemIntegration {
     std::wstring out(static_cast<size_t>(len), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
                         &out[0], len);
+    return out;
+  }
+
+  static std::string WideToUtf8(const std::wstring& ws) {
+    if (ws.empty()) return {};
+    const int len = WideCharToMultiByte(
+        CP_UTF8, 0, ws.c_str(), static_cast<int>(ws.size()),
+        nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, ws.c_str(), static_cast<int>(ws.size()),
+        &out[0], len, nullptr, nullptr);
     return out;
   }
 
@@ -716,6 +800,7 @@ class WinSystemIntegration {
 
   HWND hwnd_ = nullptr;
   CommandCallback on_command_;
+  OpenFilesCallback on_open_files_;
   bool initialized_ = false;
   bool close_to_tray_ = true;
   bool really_quit_ = false;

@@ -12,6 +12,8 @@ class YoinWindowController {
 
   static const _channel = MethodChannel('yoin/window');
   final ValueNotifier<bool> isMaximized = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> isMiniMode = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> isAlwaysOnTop = ValueNotifier<bool>(false);
   bool _initialized = false;
 
   bool get isSupported =>
@@ -58,6 +60,29 @@ class YoinWindowController {
       await _channel.invokeMethod<void>('close');
     } catch (_) {}
   }
+
+  Future<void> setMiniMode(bool enabled) async {
+    if (!isSupported) return;
+    try {
+      final active = await _channel.invokeMethod<bool>('setMiniMode', enabled);
+      final next = active ?? enabled;
+      isMiniMode.value = next;
+      isAlwaysOnTop.value = next;
+    } catch (_) {}
+  }
+
+  Future<void> toggleMiniMode() => setMiniMode(!isMiniMode.value);
+
+  Future<void> setAlwaysOnTop(bool enabled) async {
+    if (!isSupported) return;
+    try {
+      final pinned =
+          await _channel.invokeMethod<bool>('setAlwaysOnTop', enabled);
+      isAlwaysOnTop.value = pinned ?? enabled;
+    } catch (_) {}
+  }
+
+  Future<void> toggleAlwaysOnTop() => setAlwaysOnTop(!isAlwaysOnTop.value);
 }
 
 /// Native drag-to-move & double-click-to-maximize region for frameless windows.
@@ -117,6 +142,15 @@ class _YoinWindowControlButtonsState extends State<YoinWindowControlButtons> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        _WinCaptionButton(
+          width: w,
+          height: h,
+          tooltip: 'Floating Mini-Deck (Always on Top)',
+          icon: Icons.picture_in_picture_alt_rounded,
+          iconSize: 14,
+          spec: widget.spec,
+          onTap: ctrl.toggleMiniMode,
+        ),
         _WinCaptionButton(
           width: w,
           height: h,

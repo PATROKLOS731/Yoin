@@ -23,6 +23,8 @@ import '../../widgets/marquee_text.dart';
 import '../../widgets/track_thumbnail.dart';
 import '../../widgets/yoin_desktop_player_stage.dart';
 import '../../widgets/yoin_desktop_full_player.dart';
+import '../../widgets/yoin_mobile_full_player.dart';
+import '../../widgets/yoin_immersive_lyrics_stage.dart';
 import '../audio/sound_lab_sheet.dart';
 import '../discover/download_folder_sheet.dart';
 import '../library/vibe_tag_sheet.dart';
@@ -1029,7 +1031,11 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                         decoration: BoxDecoration(
                           color: switch (visual.skin) {
                             YoinSkin.hifi => accent,
-                            YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => YoinTheme.cyberCyan,
+                            YoinSkin.cyber => YoinTheme.cyberCyan,
+                            YoinSkin.phosphor => YoinTheme.phosphorGreen,
+                            YoinSkin.synthwave => YoinTheme.synthPink,
+                            YoinSkin.obsidianGold => YoinTheme.gold24k,
+                            YoinSkin.bloodMoon => YoinTheme.bloodCrimson,
                             YoinSkin.warm => YoinTheme.warmBrass,
                             _ => Colors.white,
                           },
@@ -1201,6 +1207,41 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
               track: track,
               accent: accent,
             ),
+            immersiveLyricsBuilder: (onExit) => YoinImmersiveLyricsStage(
+              track: track,
+              title: title,
+              subtitle: sub,
+              artBytes: state.currentArtBytes,
+              shaderColors: state.shaderColors,
+              visual: visual,
+              accent: accent,
+              isPlaying: state.isPlaying,
+              isFavorite: state.isFavorite,
+              isDesktop: true,
+              lines: state.lyrics,
+              isSynced: state.lyricsSynced,
+              isFetching: state.isFetchingLyrics,
+              offsetMs: state.lyricsOffsetMs,
+              positionListenable: notifier.positionNotifier,
+              durationListenable: notifier.durationNotifier,
+              onSeek: notifier.seek,
+              onTogglePlay: notifier.togglePlayPause,
+              onNext: notifier.next,
+              onPrev: notifier.previous,
+              onToggleFavorite: notifier.toggleFavoriteCurrent,
+              onCycleSkin: () =>
+                  ref.read(yoinVisualSettingsProvider.notifier).cycleSkin(),
+              onRetryFetch: () => notifier.fetchLyricsOnline(forceRetry: true),
+              onAdjustOffset: notifier.adjustLyricsOffset,
+              onResetOffset: notifier.resetLyricsOffset,
+              onPickCandidate: notifier.applyPickedLyrics,
+              onClearLyrics: notifier.clearCurrentLyrics,
+              volumeStream: ref.read(yoinCorePlayerProvider).stream.volume,
+              initialVolume: ref.read(yoinCorePlayerProvider).state.volume,
+              onVolumeChanged: (v) =>
+                  ref.read(yoinCorePlayerProvider).setVolume(v),
+              onExit: onExit,
+            ),
             lyricsWidget: ValueListenableBuilder<Duration>(
               valueListenable: notifier.positionNotifier,
               builder: (_, pos, _) => KineticLyricsView(
@@ -1223,7 +1264,106 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
               ),
             ),
           )
-        : Column(
+        : !state.videoMode
+            ? YoinMobileFullPlayer(
+                track: track,
+                title: title,
+                subtitle: sub,
+                folderLabel: folderLabel,
+                artBytes: state.currentArtBytes,
+                shaderColors: state.shaderColors,
+                isPlaying: state.isPlaying,
+                isShuffle: state.isShuffle,
+                repeatMode: state.repeatMode,
+                isFavorite: state.isFavorite,
+                accent: accent,
+                secondaryAccent: secondaryAccent,
+                visual: visual,
+                queue: state.queue,
+                currentIndex: state.currentIndex,
+                positionListenable: notifier.positionNotifier,
+                durationListenable: notifier.durationNotifier,
+                onTogglePlay: notifier.togglePlayPause,
+                onNext: notifier.next,
+                onPrev: notifier.previous,
+                onSeek: notifier.seek,
+                onToggleShuffle: notifier.toggleShuffle,
+                onCycleRepeat: notifier.cycleRepeat,
+                onToggleFavorite: notifier.toggleFavoriteCurrent,
+                onSelectQueueIndex: notifier.jumpToQueueIndex,
+                onCycleSkin: () =>
+                    ref.read(yoinVisualSettingsProvider.notifier).cycleSkin(),
+                onCollapse: collapse,
+                onOpenTools: () => _openPlayerToolsSheet(
+                  context: context,
+                  state: state,
+                  visual: visual,
+                  notifier: notifier,
+                  track: track,
+                  accent: accent,
+                ),
+                onOpenSyncEditor: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LyricsSyncEditor(),
+                  ),
+                ),
+                immersiveLyricsBuilder: (onExit) => YoinImmersiveLyricsStage(
+                  track: track,
+                  title: title,
+                  subtitle: sub,
+                  artBytes: state.currentArtBytes,
+                  shaderColors: state.shaderColors,
+                  visual: visual,
+                  accent: accent,
+                  isPlaying: state.isPlaying,
+                  isFavorite: state.isFavorite,
+                  isDesktop: false,
+                  lines: state.lyrics,
+                  isSynced: state.lyricsSynced,
+                  isFetching: state.isFetchingLyrics,
+                  offsetMs: state.lyricsOffsetMs,
+                  positionListenable: notifier.positionNotifier,
+                  durationListenable: notifier.durationNotifier,
+                  onSeek: notifier.seek,
+                  onTogglePlay: notifier.togglePlayPause,
+                  onNext: notifier.next,
+                  onPrev: notifier.previous,
+                  onToggleFavorite: notifier.toggleFavoriteCurrent,
+                  onCycleSkin: () =>
+                      ref.read(yoinVisualSettingsProvider.notifier).cycleSkin(),
+                  onRetryFetch: () =>
+                      notifier.fetchLyricsOnline(forceRetry: true),
+                  onAdjustOffset: notifier.adjustLyricsOffset,
+                  onResetOffset: notifier.resetLyricsOffset,
+                  onPickCandidate: notifier.applyPickedLyrics,
+                  onClearLyrics: notifier.clearCurrentLyrics,
+                  onExit: onExit,
+                ),
+                lyricsWidget: ValueListenableBuilder<Duration>(
+                  valueListenable: notifier.positionNotifier,
+                  builder: (_, pos, _) => KineticLyricsView(
+                    lines: state.lyrics,
+                    isSynced: state.lyricsSynced,
+                    position: pos,
+                    onSeek: notifier.seek,
+                    onRetryFetch: () =>
+                        notifier.fetchLyricsOnline(forceRetry: true),
+                    isFetching: state.isFetchingLyrics,
+                    trackTitle: title,
+                    artistName: sub,
+                    accentColor: accent,
+                    artBytes: state.currentArtBytes,
+                    offsetMs: state.lyricsOffsetMs,
+                    onAdjustOffset: notifier.adjustLyricsOffset,
+                    onResetOffset: notifier.resetLyricsOffset,
+                    trackDuration: notifier.durationNotifier.value,
+                    onPickCandidate: notifier.applyPickedLyrics,
+                    onClearLyrics: notifier.clearCurrentLyrics,
+                  ),
+                ),
+              )
+            : Column(
           children: [
             // =================================================================
             // TOP BAR: Compact Immersive Header (Lyrics) OR Minimal Header
@@ -1619,7 +1759,11 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                                         color: switch (visual.skin) {
                                           YoinSkin.monolith =>
                                             Colors.white.withValues(alpha: 0.35),
-                                          YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => YoinTheme.cyberCyan,
+                                          YoinSkin.cyber => YoinTheme.cyberCyan,
+                            YoinSkin.phosphor => YoinTheme.phosphorGreen,
+                            YoinSkin.synthwave => YoinTheme.synthPink,
+                            YoinSkin.obsidianGold => YoinTheme.gold24k,
+                            YoinSkin.bloodMoon => YoinTheme.bloodCrimson,
                                           YoinSkin.warm => YoinTheme.warmBrass
                                               .withValues(alpha: 0.72),
                                           _ => Colors.white
@@ -2097,7 +2241,11 @@ class MorphingPlayerOverlayState extends ConsumerState<MorphingPlayerOverlay>
                       decoration: BoxDecoration(
                         color: switch (visual.skin) {
                           YoinSkin.hifi => accent,
-                          YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => YoinTheme.cyberCyan,
+                          YoinSkin.cyber => YoinTheme.cyberCyan,
+                            YoinSkin.phosphor => YoinTheme.phosphorGreen,
+                            YoinSkin.synthwave => YoinTheme.synthPink,
+                            YoinSkin.obsidianGold => YoinTheme.gold24k,
+                            YoinSkin.bloodMoon => YoinTheme.bloodCrimson,
                           YoinSkin.warm => YoinTheme.warmBrass,
                           _ => Colors.white,
                         },

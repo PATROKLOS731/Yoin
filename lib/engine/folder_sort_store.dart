@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'folder_scanner.dart';
 import 'media_name_cleaner.dart';
@@ -14,6 +15,7 @@ typedef CustomOrderMap = Map<String, StrList>;
 
 enum TrackSortMode {
   custom,
+  filenameAsc,
   albumOrder,
   titleAsc,
   titleDesc,
@@ -30,6 +32,7 @@ enum TrackSortMode {
 extension TrackSortModeX on TrackSortMode {
   String get shortLabel => switch (this) {
         TrackSortMode.custom => 'Manual',
+        TrackSortMode.filenameAsc => 'Filename',
         TrackSortMode.albumOrder => 'Album Order',
         TrackSortMode.titleAsc => 'A → Z',
         TrackSortMode.titleDesc => 'Z → A',
@@ -45,6 +48,7 @@ extension TrackSortModeX on TrackSortMode {
 
   String get fullLabel => switch (this) {
         TrackSortMode.custom => 'Manual Order (Drag to Reorder)',
+        TrackSortMode.filenameAsc => 'Filename (Explorer Order)',
         TrackSortMode.albumOrder => 'Original Album Order',
         TrackSortMode.titleAsc => 'Title (A → Z)',
         TrackSortMode.titleDesc => 'Title (Z → A)',
@@ -127,6 +131,29 @@ class FolderSortStore {
     r'^\s*(?:track\s*)?(?:\[|\()?(?:(\d)[.\-_])?(\d{1,3})(?:\]|\))?[\s._\-]+',
     caseSensitive: false,
   );
+  static final _naturalChunkRe = RegExp(r'(\d+|\D+)');
+
+  static int _compareNatural(String a, String b) {
+    final ma = _naturalChunkRe.allMatches(a).map((m) => m.group(0)!).toList();
+    final mb = _naturalChunkRe.allMatches(b).map((m) => m.group(0)!).toList();
+    final len = ma.length < mb.length ? ma.length : mb.length;
+    for (var i = 0; i < len; i++) {
+      final sa = ma[i];
+      final sb = mb[i];
+      final na = int.tryParse(sa);
+      final nb = int.tryParse(sb);
+      if (na != null && nb != null) {
+        final cmp = na.compareTo(nb);
+        if (cmp != 0) return cmp;
+        final lenCmp = sa.length.compareTo(sb.length);
+        if (lenCmp != 0) return lenCmp;
+      } else {
+        final cmp = sa.toLowerCase().compareTo(sb.toLowerCase());
+        if (cmp != 0) return cmp;
+      }
+    }
+    return ma.length.compareTo(mb.length);
+  }
 
   static Future<StringMap> _loadModes() async {
     if (_modesCache != null) return _modesCache!;
@@ -268,6 +295,11 @@ class FolderSortStore {
   static int? effectiveTrackCode(YoinTrack track, SavedAlbumOrder? saved) {
     final fromSaved = saved?.trackCodes[track.path];
     if (fromSaved != null) return fromSaved;
+    if (!track.isStream && track.path.isNotEmpty) {
+      final fromFile =
+          extractFilenameTrackCode(p.basenameWithoutExtension(track.path));
+      if (fromFile != null) return fromFile;
+    }
     return extractFilenameTrackCode(track.title);
   }
 
@@ -316,6 +348,13 @@ class FolderSortStore {
           .toLowerCase();
     }
 
+    String fileNameKey(YoinTrack t) {
+      if (!t.isStream && t.path.isNotEmpty) {
+        return p.basename(t.path);
+      }
+      return t.title;
+    }
+
     String cleanArtist(YoinTrack t) {
       final ov = overrides[t.path]?.customArtist;
       if (ov != null && ov.isNotEmpty) return ov.toLowerCase();
@@ -349,6 +388,8 @@ class FolderSortStore {
             return cmp != 0 ? cmp : cleanTitle(a).compareTo(cleanTitle(b));
           });
         }
+      case TrackSortMode.filenameAsc:
+        list.sort((a, b) => _compareNatural(fileNameKey(a), fileNameKey(b)));
       case TrackSortMode.albumOrder:
         list.sort((a, b) {
           final ca = effectiveTrackCode(a, savedAlbumOrder);
@@ -361,7 +402,7 @@ class FolderSortStore {
           } else if (cb != null) {
             return 1;
           }
-          return cleanTitle(a).compareTo(cleanTitle(b));
+          return _compareNatural(fileNameKey(a), fileNameKey(b));
         });
       case TrackSortMode.titleAsc:
         list.sort((a, b) => cleanTitle(a).compareTo(cleanTitle(b)));

@@ -348,7 +348,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         }
       }),
       player.stream.position.listen((pos) {
-        if (_pendingSessionRestore || _openingTrack) return;
+        if (_pendingSessionRestore || _openingTrack) { positionNotifier.value = Duration.zero; return; }
         if ((pos.inMilliseconds - positionNotifier.value.inMilliseconds)
                 .abs() >=
             40) {
@@ -870,16 +870,26 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _lastSavedSec = -10;
     _countedPlayForCurrent = false;
 
-    final profile = track.isStream
-        ? const FolderProfile()
-        : await FolderProfileStore.get(track.folderPath);
-    final pins = await BookmarkStore.getForTrack(track.path);
-    final fav = await YoinDb.isFavorite(track.path);
-    final ov = await YoinDb.getOverride(track.path);
-    final hl = await AbLoopStore.getForTrack(track.path);
-    final lrcOffset = await LyricsOffsetStore.getOffsetMs(track.path);
-    final cached =
-        track.isStream ? await StreamCache.isCached(track.path) : false;
+    final results = await Future.wait<dynamic>([
+      track.isStream
+          ? Future<FolderProfile>.value(const FolderProfile())
+          : FolderProfileStore.get(track.folderPath),
+      BookmarkStore.getForTrack(track.path),
+      YoinDb.isFavorite(track.path),
+      YoinDb.getOverride(track.path),
+      AbLoopStore.getForTrack(track.path),
+      LyricsOffsetStore.getOffsetMs(track.path),
+      track.isStream
+          ? StreamCache.isCached(track.path)
+          : Future<bool>.value(false),
+    ]);
+    final profile = results[0] as FolderProfile;
+    final pins = results[1] as List<TrackBookmark>;
+    final fav = results[2] as bool;
+    final ov = results[3] as TrackOverride?;
+    final hl = results[4] as HighlightRange?;
+    final lrcOffset = results[5] as int;
+    final cached = results[6] as bool;
 
     if (_loadedTrackPath != track.path) return;
 
@@ -968,6 +978,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _armNavigationGrace(1000);
     _pendingSessionRestore = false;
     _pausedByTransientFocus = false;
+    final wasDeckBActive = _deckBActive;
     _deckBActive = false;
     _deckBTargetIndex = null;
     _loadedTrackPath = null;
@@ -975,9 +986,13 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     durationNotifier.value = Duration.zero;
 
     try {
-      await _deckB.stop();
-      await player.setVolume(_isDucked ? 28.0 : 100.0);
-      if (autoPlay) await YoinAudioFocusBridge.requestFocus();
+      if (wasDeckBActive) {
+        unawaited(_deckB.stop());
+      }
+      if (_isDucked || wasDeckBActive) {
+        unawaited(player.setVolume(_isDucked ? 28.0 : 100.0));
+      }
+      if (autoPlay) unawaited(YoinAudioFocusBridge.requestFocus());
       if (gen != _playGeneration) return;
 
       final rawTrack = state.queue[index];
@@ -1002,7 +1017,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         isCurrentStreamCached: cachedHit,
       );
 
-      unawaited(_onTrackActivated(track));
 
       if (track.isStream && !cachedHit) {
         final resolved =
@@ -1034,10 +1048,18 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
             )
           : Media(playable);
 
+      try {
+        await (player.platform as dynamic).setProperty(
+          'vid',
+          track.isVideo ? 'auto' : 'no',
+        );
+      } catch (_) {}
+
       await player.open(media, play: autoPlay);
       if (gen != _playGeneration) return;
 
-      await _applyAudioDsp();
+      unawaited(_onTrackActivated(track));
+      unawaited(_applyAudioDsp());
       if (autoPlay && startPosition == null) {
         _armStallWatchdog(gen, media);
       }

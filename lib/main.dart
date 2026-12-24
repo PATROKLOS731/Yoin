@@ -42,11 +42,14 @@ import 'widgets/yoin_dock_chrome.dart';
 import 'widgets/yoin_skin_studio.dart';
 import 'widgets/yoin_ui_kit.dart';
 import 'widgets/yoin_desktop_shell.dart';
+import 'widgets/yoin_floating_mini_deck.dart';
+import 'widgets/yoin_window_titlebar.dart';
 import 'widgets/live_eq_bars.dart';
 import 'widgets/track_thumbnail.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  YoinWinSystem.instance.queueInitialLaunchArgs(args);
   MediaKit.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
@@ -1784,7 +1787,52 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
         extendBody: true,
         backgroundColor:
             visual.isMonolith ? Colors.black : const Color(0xFF06070E),
-        body: Stack(
+        body: ValueListenableBuilder<bool>(
+          valueListenable: YoinWindowController.instance.isMiniMode,
+          builder: (context, isMiniMode, child) {
+            if (isMiniMode) {
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  YoinWinSystemBridge(
+                    track: playerState.currentTrack,
+                    artBytes: playerState.currentArtBytes,
+                    isPlaying: playerState.isPlaying,
+                    notifier: playerNotifier,
+                  ),
+                  YoinFloatingMiniDeck(
+                    track: playerState.currentTrack,
+                    artBytes: playerState.currentArtBytes,
+                    shaderColors: colors,
+                    visual: visual,
+                    accent: accent,
+                    isPlaying: playerState.isPlaying,
+                    isFavorite: playerState.isFavorite,
+                    positionListenable: playerNotifier.positionNotifier,
+                    durationListenable: playerNotifier.durationNotifier,
+                    volumeStream:
+                        ref.read(yoinCorePlayerProvider).stream.volume,
+                    initialVolume:
+                        ref.read(yoinCorePlayerProvider).state.volume,
+                    onVolumeChanged: (v) =>
+                        ref.read(yoinCorePlayerProvider).setVolume(v),
+                    onTogglePlay: playerNotifier.togglePlayPause,
+                    onNext: playerNotifier.next,
+                    onPrev: playerNotifier.previous,
+                    onSeek: playerNotifier.seek,
+                    onToggleFavorite: playerNotifier.toggleFavoriteCurrent,
+                    onCycleSkin: () => ref
+                        .read(yoinVisualSettingsProvider.notifier)
+                        .cycleSkin(),
+                    onExitMiniMode: () =>
+                        YoinWindowController.instance.setMiniMode(false),
+                  ),
+                ],
+              );
+            }
+            return child!;
+          },
+          child: Stack(
           fit: StackFit.expand,
           children: [
             // Skin-Aware Backdrop
@@ -2186,6 +2234,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
                     YoinDockMetrics.dividerHeight),
           ),
           ],
+        )
         ),
       ),
     );

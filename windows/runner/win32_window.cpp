@@ -251,8 +251,9 @@ Win32Window::MessageHandler(HWND hwnd,
       HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
       UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
       double scale = dpi / 96.0;
-      mmi->ptMinTrackSize.x = Scale(920, scale);
-      mmi->ptMinTrackSize.y = Scale(620, scale);
+      bool is_mini = (GetPropW(hwnd, L"YOIN_MINI_MODE") != nullptr);
+      mmi->ptMinTrackSize.x = Scale(is_mini ? 340 : 920, scale);
+      mmi->ptMinTrackSize.y = Scale(is_mini ? 86 : 620, scale);
       return 0;
     }
 

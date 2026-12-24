@@ -5,6 +5,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <flutter_windows.h>
 #include <memory>
 #include <string>
 #include "yoin_audio_fft.h"
@@ -13,6 +14,12 @@
 namespace {
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_window_channel;
 bool g_last_maximized = false;
+bool g_in_mini_mode = false;
+bool g_always_on_top = false;
+WINDOWPLACEMENT g_saved_placement{};
+bool g_has_saved_placement = false;
+POINT g_last_mini_pos{0, 0};
+bool g_has_mini_pos = false;
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_fft_channel;
 std::unique_ptr<yoin::AudioFftEngine> g_fft_engine;
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_system_channel;
@@ -53,6 +60,18 @@ bool FlutterWindow::OnCreate() {
       g_system_channel->InvokeMethod(
           "mediaCommand",
           std::make_unique<flutter::EncodableValue>(cmd));
+    }
+  });
+
+  g_win_system->SetOpenFilesCallback([](const std::vector<std::string>& paths) {
+    if (g_system_channel) {
+      flutter::EncodableList list;
+      for (const auto& p : paths) {
+        list.push_back(flutter::EncodableValue(p));
+      }
+      g_system_channel->InvokeMethod(
+          "openFiles",
+          std::make_unique<flutter::EncodableValue>(list));
     }
   });
 
@@ -127,6 +146,9 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "showWindow") {
           g_win_system->ShowAndFocus();
           result->Success();
+        } else if (method == "openUrl") {
+          g_win_system->OpenExternalUrl(getString("url"));
+          result->Success();
         } else if (method == "quit") {
           g_win_system->RequestQuit();
           result->Success();
@@ -190,6 +212,78 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "close") {
           PostMessage(hwnd, WM_CLOSE, 0, 0);
           result->Success();
+        } else if (method == "setMiniMode") {
+          bool enable = false;
+          if (const auto* b = std::get_if<bool>(call.arguments())) {
+            enable = *b;
+          }
+          if (enable && !g_in_mini_mode) {
+            g_saved_placement = {};
+            g_saved_placement.length = sizeof(WINDOWPLACEMENT);
+            g_has_saved_placement =
+                (GetWindowPlacement(hwnd, &g_saved_placement) != FALSE);
+            g_in_mini_mode = true;
+            g_always_on_top = true;
+            SetPropW(hwnd, L"YOIN_MINI_MODE", reinterpret_cast<HANDLE>(1));
+            if (IsZoomed(hwnd)) {
+              ShowWindow(hwnd, SW_RESTORE);
+            }
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            GetMonitorInfo(mon, &mi);
+            UINT dpi = FlutterDesktopGetDpiForMonitor(mon);
+            double scale = dpi / 96.0;
+            int bx = GetSystemMetrics(SM_CXFRAME) +
+                     GetSystemMetrics(SM_CXPADDEDBORDER);
+            int by = GetSystemMetrics(SM_CYFRAME) +
+                     GetSystemMetrics(SM_CXPADDEDBORDER);
+            int mini_w = static_cast<int>(412.0 * scale) + 2 * bx;
+            int mini_h = static_cast<int>(96.0 * scale) + by;
+            int margin = static_cast<int>(18.0 * scale);
+            int x = static_cast<int>(mi.rcWork.right) - mini_w - margin;
+            int y = static_cast<int>(mi.rcWork.bottom) - mini_h - margin;
+            if (g_has_mini_pos) {
+              x = (std::max)(static_cast<int>(mi.rcWork.left),
+                             (std::min)(static_cast<int>(g_last_mini_pos.x),
+                                        static_cast<int>(mi.rcWork.right) -
+                                            mini_w));
+              y = (std::max)(static_cast<int>(mi.rcWork.top),
+                             (std::min)(static_cast<int>(g_last_mini_pos.y),
+                                        static_cast<int>(mi.rcWork.bottom) -
+                                            mini_h));
+            }
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, mini_w, mini_h,
+                         SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+          } else if (!enable && g_in_mini_mode) {
+            RECT cur{};
+            if (GetWindowRect(hwnd, &cur)) {
+              g_last_mini_pos.x = cur.left;
+              g_last_mini_pos.y = cur.top;
+              g_has_mini_pos = true;
+            }
+            g_in_mini_mode = false;
+            g_always_on_top = false;
+            RemovePropW(hwnd, L"YOIN_MINI_MODE");
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (g_has_saved_placement) {
+              SetWindowPlacement(hwnd, &g_saved_placement);
+            } else {
+              SetWindowPos(hwnd, HWND_NOTOPMOST, 120, 80, 1240, 780,
+                           SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            }
+          }
+          result->Success(flutter::EncodableValue(g_in_mini_mode));
+        } else if (method == "setAlwaysOnTop") {
+          bool pin = false;
+          if (const auto* b = std::get_if<bool>(call.arguments())) {
+            pin = *b;
+          }
+          g_always_on_top = pin;
+          SetWindowPos(hwnd, pin ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+          result->Success(flutter::EncodableValue(g_always_on_top));
         } else {
           result->NotImplemented();
         }

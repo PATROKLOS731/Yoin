@@ -32,7 +32,7 @@ class YoinDockMetrics {
       20.0;
 
   static double outerRadius(YoinVisualSettings visual) {
-    return switch (visual.skin) { YoinSkin.monolith => 0.0, YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => 4.0, YoinSkin.hifi => 10.0, YoinSkin.warm => 16.0, YoinSkin.editorial => 30.0 };
+    return switch (visual.skin) { YoinSkin.monolith => 0.0, YoinSkin.cyber => 4.0, YoinSkin.phosphor => 2.0, YoinSkin.synthwave => 10.0, YoinSkin.obsidianGold => 18.0, YoinSkin.bloodMoon => 3.0, YoinSkin.hifi => 10.0, YoinSkin.warm => 16.0, YoinSkin.editorial => 30.0 };
   }
 }
 
@@ -297,7 +297,11 @@ class YoinCompactNavStrip extends StatelessWidget {
     final isWarm = visual.isWarm;
     final itemR = switch (visual.skin) {
       YoinSkin.monolith => 0.0,
-      YoinSkin.cyber || YoinSkin.phosphor || YoinSkin.synthwave || YoinSkin.obsidianGold || YoinSkin.bloodMoon => 3.0,
+      YoinSkin.cyber => 3.0,
+      YoinSkin.phosphor => 2.0,
+      YoinSkin.synthwave => 8.0,
+      YoinSkin.obsidianGold => 12.0,
+      YoinSkin.bloodMoon => 2.0,
       YoinSkin.hifi => 6.0,
       YoinSkin.warm => 12.0,
       YoinSkin.editorial => 22.0,

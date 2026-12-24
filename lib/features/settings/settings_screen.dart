@@ -14,6 +14,7 @@ import '../../engine/yoin_backup_manager.dart';
 import '../../engine/yoin_cache_manager.dart';
 import '../../engine/yoin_player.dart';
 import '../audio/sound_lab_sheet.dart';
+import '../../widgets/yoin_update_card.dart';
 import '../../engine/yoin_shake_bridge.dart';
 import '../library/vibe_mixer_screen.dart';
 import '../player/drive_mode_screen.dart';
@@ -974,18 +975,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                   ),
+                  const YoinUpdateCard(),
                   const SizedBox(height: 20),
-                  Center(
-                    child: Text(
-                      'YOIN 余韻 · ANDROID FLAGSHIP ENGINE',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10,
-                        letterSpacing: 1.6,
-                        color: Colors.white.withValues(alpha: 0.35),
-                      ),
-                    ),
-                  ),
+                  const YoinEngineFooter(),
                 ],
               ),
             ),
