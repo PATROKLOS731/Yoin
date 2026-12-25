@@ -4,106 +4,221 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/yoin_widget_bg_hifi"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
-    android:padding="10dp">
+    android:orientation="vertical"
+    android:padding="11dp">
 
-    <ImageView
-        android:id="@+id/widget_art"
-        android:layout_width="54dp"
-        android:layout_height="54dp"
-        android:contentDescription="Album Art"
-        android:scaleType="centerCrop"
-        android:src="@drawable/ic_yoin_widget_placeholder" />
-
+    <!-- TOP DECK: Art + Telemetry/Title/Artist + Favorite -->
     <LinearLayout
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
-        android:layout_marginEnd="6dp"
-        android:layout_weight="1"
-        android:orientation="vertical">
-
-        <TextView
-            android:id="@+id/widget_badge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:text="YOIN · HI-FI"
-            android:textColor="#FFFF5500"
-            android:textSize="9sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_title"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Not Playing"
-            android:textColor="#FFFFFFFF"
-            android:textSize="13.5sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_artist"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Tap to open Yoin"
-            android:textColor="#A6FFFFFF"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="wrap_content"
+        android:id="@+id/widget_header_row"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
+        <ImageView
+            android:id="@+id/widget_art"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:contentDescription="Album Art"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_yoin_widget_placeholder" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/widget_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:maxLines="1"
+                    android:text="YOIN · HI-FI"
+                    android:textColor="#FFFF5500"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_telemetry"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:fontFamily="monospace"
+                    android:gravity="end"
+                    android:maxLines="1"
+                    android:text=""
+                    android:textColor="#88FFFFFF"
+                    android:textSize="8.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Not Playing"
+                android:textColor="#FFFFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Tap to open Yoin"
+                android:textColor="#A6FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
+
         <ImageButton
             android:id="@+id/widget_fav"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginEnd="3dp"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
             android:background="@android:color/transparent"
             android:contentDescription="Favorite"
-            android:padding="4dp"
+            android:padding="5dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_heart_outline" />
+    </LinearLayout>
+
+    <!-- PROGRESS BAR -->
+    <ProgressBar
+        android:id="@+id/widget_progress_bar"
+        style="@android:style/Widget.ProgressBar.Horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_marginTop="8dp"
+        android:max="1000"
+        android:progress="0"
+        android:progressDrawable="@drawable/yoin_widget_progress" />
+
+    <!-- COMPLETE TRANSPORT CONTROLS: Shuffle · Prev · Play/Pause · Next · Repeat -->
+    <LinearLayout
+        android:id="@+id/widget_controls_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/widget_shuffle"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="Shuffle"
+            android:padding="6dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_shuffle" />
 
         <ImageButton
             android:id="@+id/widget_prev"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="14dp"
             android:background="@drawable/yoin_widget_btn_bg"
             android:contentDescription="Previous"
-            android:padding="6dp"
+            android:padding="7dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_prev" />
 
         <ImageButton
             android:id="@+id/widget_play_pause"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="5dp"
-            android:layout_marginEnd="5dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="14dp"
+            android:layout_marginEnd="14dp"
             android:background="@drawable/yoin_widget_play_hifi"
             android:contentDescription="Play or Pause"
-            android:padding="8dp"
+            android:padding="9dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_play" />
 
         <ImageButton
             android:id="@+id/widget_next"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="14dp"
             android:background="@drawable/yoin_widget_btn_bg"
             android:contentDescription="Next"
-            android:padding="6dp"
+            android:padding="7dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_widget_next" />
+
+        <ImageButton
+            android:id="@+id/widget_repeat"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="Repeat"
+            android:padding="6dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_repeat" />
+    </LinearLayout>
+
+    <!-- SCROLLABLE INTERACTIVE QUEUE SECTION (Auto-shows on 4x3 / 4x4+ DAP Deck size) -->
+    <LinearLayout
+        android:id="@+id/widget_queue_section"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#22FFFFFF"
+            android:contentDescription="Divider" />
+
+        <TextView
+            android:id="@+id/widget_queue_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:layout_marginBottom="4dp"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:text="UP NEXT · QUEUE"
+            android:textColor="#99FFFFFF"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <ListView
+            android:id="@+id/widget_queue_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:divider="#14FFFFFF"
+            android:dividerHeight="1dp"
+            android:scrollbars="none" />
+
+        <TextView
+            android:id="@+id/widget_queue_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:padding="10dp"
+            android:text="Queue is empty — tap to open Yoin"
+            android:textColor="#66FFFFFF"
+            android:textSize="11sp"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

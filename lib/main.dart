@@ -1,3 +1,4 @@
+import 'engine/crash_diagnostics.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:audio_service/audio_service.dart';
@@ -49,6 +50,7 @@ import 'widgets/track_thumbnail.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  CrashDiagnostics.instance.attachGlobalErrorHooks();
   YoinWinSystem.instance.queueInitialLaunchArgs(args);
   MediaKit.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -682,12 +684,13 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
         ? '/storage/emulated/0'
         : Platform.environment['USERPROFILE'] ?? '.';
 
+    final prevRoot = _breadcrumbs.isNotEmpty ? _breadcrumbs.first : null;
     late final YoinFolder root;
     if (customPaths.isNotEmpty) {
       final scanned = <YoinFolder>[];
       for (final cp in customPaths) {
         if (Directory(cp).existsSync()) {
-          scanned.add(await FolderScanner.scanRoot(cp));
+          scanned.add(await FolderScanner.scanRootIncremental(cp, prevRoot));
         }
       }
       final total = scanned.fold<int>(0, (sum, f) => sum + f.totalTracks);
@@ -699,7 +702,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
         totalTracks: total,
       );
     } else {
-      root = await FolderScanner.scanRoot(rootPath);
+      root = await FolderScanner.scanRootIncremental(rootPath, prevRoot);
     }
     await YoinDb.saveCachedLibrary(root);
 

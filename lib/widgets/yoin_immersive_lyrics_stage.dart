@@ -134,7 +134,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
     }
     if (!_autoGlidePlain || !widget.isPlaying) return -1;
     final totMs = totalDur.inMilliseconds;
-    if (totMs <= 0) return 0;
+    if (totMs <= 0 || rawPos.inMilliseconds < 80) return -1;
     final frac = (rawPos.inMilliseconds / totMs).clamp(0.0, 0.999);
     return (frac * widget.lines.length).floor().clamp(0, widget.lines.length - 1);
   }

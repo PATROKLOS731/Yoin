@@ -10,6 +10,7 @@ import '../core/theme/yoin_visual_settings.dart';
 import '../engine/sound_lab_store.dart';
 import '../engine/yoin_audio_fft.dart';
 import '../engine/yoin_player.dart';
+import 'yoin_audio_hygiene_panel.dart';
 import 'yoin_tactile_chrome.dart';
 
 class YoinDesktopSoundLab extends ConsumerStatefulWidget {
@@ -22,7 +23,6 @@ class YoinDesktopSoundLab extends ConsumerStatefulWidget {
 
 class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
   SoundLabConfig? _draft;
-  SoundLabConfig? _savedBeforeBypass;
   Timer? _commitTimer;
   int _activeBand = -1;
   bool _isPlayingRef = false;
@@ -52,9 +52,6 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
   void _stageUpdate(SoundLabConfig next, {bool immediate = false}) {
     setState(() {
       _draft = next;
-      if (next.isModified) {
-        _savedBeforeBypass = null;
-      }
     });
 
     if (immediate) {
@@ -103,19 +100,14 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
 
   void _toggleBypass(SoundLabConfig current) {
     HapticFeedback.selectionClick();
-    if (_savedBeforeBypass != null) {
-      final restored = _savedBeforeBypass!;
-      setState(() => _savedBeforeBypass = null);
-      _stageUpdate(restored, immediate: true);
-    } else if (current.isModified) {
-      setState(() => _savedBeforeBypass = current);
-      _stageUpdate(const SoundLabConfig(), immediate: true);
-    }
+    _stageUpdate(
+      current.copyWith(bypassDsp: !current.bypassDsp),
+      immediate: true,
+    );
   }
 
   void _resetAll() {
     HapticFeedback.lightImpact();
-    setState(() => _savedBeforeBypass = null);
     _stageUpdate(const SoundLabConfig(), immediate: true);
   }
 
@@ -146,7 +138,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
 
     final lab = _effective(state.soundLab);
     final activePresetId = lab.activePresetId;
-    final isBypassed = _savedBeforeBypass != null;
+    final isBypassed = lab.bypassDsp;
     final effectiveRate = (lab.speed * lab.fxSpeedMultiplier).clamp(0.5, 2.0);
     final screenH = MediaQuery.sizeOf(context).height;
     final isCompact = screenH < 700;
@@ -226,7 +218,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               // 1. TOP HARDWARE FACEPLATE HEADER
-                              _buildHeader(context, spec, lab, isBypassed),
+                              _buildHeader(context, spec, lab, state.audioTelemetry.compactBadge, isBypassed),
                               const SizedBox(height: 12),
 
                               // 2. PRESETS STRIP + CUSTOM INDICATOR
@@ -248,6 +240,26 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
                                 effectiveRate,
                                 isCompact,
                               ),
+                              const SizedBox(height: 12),
+
+                              // 6. SPRINT 1 OUTPUT HYGIENE, REPLAYGAIN & AUTOEQ BAY
+                              YoinAudioHygienePanel(
+                                spec: spec,
+                                lab: lab,
+                                telemetry: state.audioTelemetry,
+                                devices: state.availableAudioDevices,
+                                onStageConfig: (next, {bool immediate = false}) =>
+                                    _stageUpdate(next, immediate: immediate),
+                                onSelectDevice: (dev) => ref
+                                    .read(yoinPlayerProvider.notifier)
+                                    .setAudioOutputDevice(dev),
+                                onApplyAutoEq: (profile) => ref
+                                    .read(yoinPlayerProvider.notifier)
+                                    .applyAutoEqPreset(profile),
+                                onImportAutoEqTxt: (name, txt) => ref
+                                    .read(yoinPlayerProvider.notifier)
+                                    .importAutoEqParametricTxt(name, txt),
+                              ),
                             ],
                           ),
                         ),
@@ -267,6 +279,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
     BuildContext context,
     YoinHardwareSpec spec,
     SoundLabConfig lab,
+    String telemetryLine,
     bool isBypassed,
   ) {
     final isMono = spec.skin == YoinSkin.monolith;
@@ -303,7 +316,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
               ),
             ),
             Text(
-              '10-BAND PARAMETRIC EQ • MPV LAVFI ENGINE',
+              telemetryLine,
               style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 9.0,
@@ -348,7 +361,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
           icon: Icons.restart_alt_rounded,
           spec: spec,
           danger: true,
-          enabled: lab.isModified || isBypassed,
+          enabled: lab.isModified || isBypassed || lab.replayGainMode != 'off' || lab.exclusiveOutput || lab.hasAutoEq,
           onTap: _resetAll,
         ),
         const SizedBox(width: 8),
@@ -403,7 +416,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
                     spec: spec,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _savedBeforeBypass = null);
+                      
                       _stageUpdate(lab.applyPreset(preset), immediate: true);
                     },
                   ),

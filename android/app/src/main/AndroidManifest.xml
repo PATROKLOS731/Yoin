@@ -45,6 +45,9 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
             <service
             android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback"
@@ -70,11 +73,18 @@
                 <action android:name="dev.yoin.widget.PLAY_PAUSE" />
                 <action android:name="dev.yoin.widget.NEXT" />
                 <action android:name="dev.yoin.widget.FAV" />
+                <action android:name="dev.yoin.widget.SHUFFLE" />
+                <action android:name="dev.yoin.widget.REPEAT" />
+                <action android:name="dev.yoin.widget.JUMP_QUEUE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/yoin_widget_info" />
         </receiver>
+        <service
+            android:name=".YoinWidgetQueueService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import 'embedded_tag_reader.dart';
 import 'folder_scanner.dart';
 import 'media_name_cleaner.dart';
+import 'smart_playlist_engine.dart';
+import 'yoin_db.dart';
 
 class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
   YoinAudioHandler(this._player) {
@@ -37,13 +39,209 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
   int _artSeq = 0;
   File? _lastArtFile;
   int? _queueIndex;
+  List<YoinTrack> _browseLibrary = const [];
 
-  // Hooked by YoinPlayerNotifier so earbud & lockscreen taps work on Hybrid + YT Music queues!
+  // Hooked by YoinPlayerNotifier so earbud, lockscreen & Android Auto taps work cleanly
   Future<void> Function()? onPlayRequested;
   Future<void> Function()? onPauseRequested;
   Future<void> Function()? onSkipNextRequested;
   Future<void> Function()? onSkipPreviousRequested;
   Future<void> Function(Duration position)? onSeekRequested;
+  Future<void> Function(List<YoinTrack> tracks, int startIndex)?
+      onPlayQueueRequested;
+
+  void setBrowseLibrary(List<YoinTrack> tracks) {
+    _browseLibrary = tracks;
+  }
+
+  MediaItem _trackToMediaItem(YoinTrack t, {String prefix = 'track'}) {
+    final parsed = MediaNameCleaner.parse(t.title);
+    final title = t.artistOverride != null ? t.title : parsed.title;
+    final artist = t.artistOverride ?? parsed.artist ?? 'Yoin';
+    final album = t.albumOverride ?? p.basename(t.folderPath);
+    return MediaItem(
+      id: '$prefix::${t.path}',
+      title: title,
+      artist: artist,
+      album: album,
+      playable: true,
+    );
+  }
+
+  @override
+  Future<List<MediaItem>> getChildren(
+    String parentMediaId, [
+    Map<String, dynamic>? options,
+  ]) async {
+    if (parentMediaId == AudioService.browsableRootId ||
+        parentMediaId == 'root') {
+      return const [
+        MediaItem(
+          id: 'cat_favorites',
+          title: 'Favorites',
+          playable: false,
+        ),
+        MediaItem(
+          id: 'cat_recent',
+          title: 'Recently Played',
+          playable: false,
+        ),
+        MediaItem(
+          id: 'cat_smart',
+          title: 'Smart Playlists',
+          playable: false,
+        ),
+        MediaItem(
+          id: 'cat_playlists',
+          title: 'Playlists',
+          playable: false,
+        ),
+        MediaItem(
+          id: 'cat_all',
+          title: 'Library Tracks',
+          playable: false,
+        ),
+      ];
+    }
+
+    if (parentMediaId == 'cat_favorites') {
+      final favs = await YoinDb.getFavorites();
+      return favs
+          .take(100)
+          .map((t) => _trackToMediaItem(t, prefix: 'fav'))
+          .toList();
+    }
+
+    if (parentMediaId == 'cat_recent') {
+      final recentPaths = await YoinDb.getRecentTrackPaths(limit: 40);
+      final byPath = {for (final t in _browseLibrary) t.path: t};
+      return [
+        for (final path in recentPaths)
+          if (byPath[path] != null)
+            _trackToMediaItem(byPath[path]!, prefix: 'recent'),
+      ];
+    }
+
+    if (parentMediaId == 'cat_smart') {
+      final allSmart = await SmartPlaylistEngine.loadAll();
+      return allSmart
+          .map((sp) => MediaItem(
+                id: 'smart::${sp.id}',
+                title: sp.name,
+                album: sp.subtitle,
+                playable: false,
+              ))
+          .toList();
+    }
+
+    if (parentMediaId.startsWith('smart::')) {
+      final id = parentMediaId.substring(7);
+      final allSmart = await SmartPlaylistEngine.loadAll();
+      final match = allSmart.where((s) => s.id == id);
+      if (match.isEmpty) return const [];
+      final tracks = await SmartPlaylistEngine.evaluate(
+        playlist: match.first,
+        library: _browseLibrary,
+      );
+      return tracks
+          .take(100)
+          .map((t) => _trackToMediaItem(t, prefix: 'smart_item::$id'))
+          .toList();
+    }
+
+    if (parentMediaId == 'cat_playlists') {
+      final pls = await YoinDb.getPlaylists();
+      return pls
+          .map((pl) => MediaItem(
+                id: 'pl::${pl.id}',
+                title: pl.name,
+                album: '${pl.tracks.length} tracks',
+                playable: false,
+              ))
+          .toList();
+    }
+
+    if (parentMediaId.startsWith('pl::')) {
+      final id = parentMediaId.substring(4);
+      final pls = await YoinDb.getPlaylists();
+      final match = pls.where((pl) => pl.id == id);
+      if (match.isEmpty) return const [];
+      return match.first.tracks
+          .take(120)
+          .map((t) => _trackToMediaItem(t, prefix: 'pl_item::$id'))
+          .toList();
+    }
+
+    if (parentMediaId == 'cat_all') {
+      return _browseLibrary
+          .where((t) => !t.isVideo)
+          .take(150)
+          .map((t) => _trackToMediaItem(t, prefix: 'all'))
+          .toList();
+    }
+
+    return const [];
+  }
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final cb = onPlayQueueRequested;
+    if (cb == null) return;
+
+    if (mediaId.startsWith('fav::')) {
+      final targetPath = mediaId.substring(5);
+      final favs = await YoinDb.getFavorites();
+      final idx = favs.indexWhere((t) => t.path == targetPath);
+      if (idx >= 0) await cb(favs, idx);
+      return;
+    }
+
+    if (mediaId.startsWith('pl_item::')) {
+      final parts = mediaId.split('::');
+      if (parts.length >= 3) {
+        final plId = parts[1];
+        final targetPath = parts.sublist(2).join('::');
+        final pls = await YoinDb.getPlaylists();
+        final match = pls.where((pl) => pl.id == plId);
+        if (match.isNotEmpty) {
+          final idx = match.first.tracks.indexWhere((t) => t.path == targetPath);
+          if (idx >= 0) await cb(match.first.tracks, idx);
+        }
+      }
+      return;
+    }
+
+    if (mediaId.startsWith('smart_item::')) {
+      final parts = mediaId.split('::');
+      if (parts.length >= 3) {
+        final spId = parts[1];
+        final targetPath = parts.sublist(2).join('::');
+        final allSmart = await SmartPlaylistEngine.loadAll();
+        final match = allSmart.where((s) => s.id == spId);
+        if (match.isNotEmpty) {
+          final tracks = await SmartPlaylistEngine.evaluate(
+            playlist: match.first,
+            library: _browseLibrary,
+          );
+          final idx = tracks.indexWhere((t) => t.path == targetPath);
+          if (idx >= 0) await cb(tracks, idx);
+        }
+      }
+      return;
+    }
+
+    final cleanPath = mediaId.contains('::')
+        ? mediaId.substring(mediaId.indexOf('::') + 2)
+        : mediaId;
+    final audioOnly = _browseLibrary.where((t) => !t.isVideo).toList();
+    final idx = audioOnly.indexWhere((t) => t.path == cleanPath);
+    if (idx >= 0) {
+      await cb(audioOnly, idx);
+    }
+  }
 
   void _broadcastState() {
     final playing = _player.state.playing;
@@ -114,7 +312,7 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
     final artUri = await _writeFreshArtUri(artBytes);
 
     final liveTags = (!track.isStream && !track.isVideo)
-        ? EmbeddedTagReader.readSync(track.path)
+        ? EmbeddedTagReader.readSync(track.playbackPath)
         : EmbeddedAudioTags.empty;
 
     final parsed = MediaNameCleaner.parse(track.title);
@@ -131,9 +329,10 @@ class YoinAudioHandler extends BaseAudioHandler with SeekHandler {
             parsed.artist ??
             'Yoin');
 
-    final album = (liveTags.album != null && liveTags.album!.isNotEmpty)
-        ? liveTags.album!
-        : p.basename(track.folderPath);
+    final album = track.albumOverride ??
+        ((liveTags.album != null && liveTags.album!.isNotEmpty)
+            ? liveTags.album!
+            : p.basename(track.folderPath));
 
     final dur = (durationOverride != null && durationOverride > Duration.zero)
         ? durationOverride

@@ -1,3 +1,4 @@
+import '../../engine/file_tag_writer.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../engine/folder_scanner.dart';
@@ -61,6 +62,18 @@ class _TagCoverEditorSheetState extends ConsumerState<TagCoverEditorSheet> {
       customArtist: artist.isEmpty ? null : artist,
     ));
 
+    if (!widget.track.isStream &&
+        !widget.track.isCueTrack &&
+        FileTagWriter.supportsOnDiskWrite(widget.track.path)) {
+      await FileTagWriter.writeTags(
+        widget.track.path,
+        FileTagWritePayload(
+          title: title.isEmpty ? null : title,
+          artist: artist.isEmpty ? null : artist,
+        ),
+      );
+    }
+
     final customUrl = _coverUrlCtrl.text.trim();
     if (customUrl.isNotEmpty) {
       await ThumbnailCache.saveCustomCoverFromUrl(widget.track.path, customUrl);
@@ -99,9 +112,9 @@ class _TagCoverEditorSheetState extends ConsumerState<TagCoverEditorSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Tag & Cover Editor',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          Text(
+            FileTagWriter.supportsOnDiskWrite(widget.track.path) ? 'Tag & Cover Editor (Writes to File)' : 'Tag & Cover Editor',
+            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 14),
           TextField(

@@ -8,6 +8,7 @@ import '../core/theme/yoin_visual_settings.dart';
 import '../engine/sound_lab_store.dart';
 import '../engine/yoin_audio_fft.dart';
 import '../engine/yoin_player.dart';
+import 'yoin_audio_hygiene_panel.dart';
 import 'yoin_tactile_chrome.dart';
 
 /// Portrait-optimized Hardware Rack Sound Lab for Android & narrow screens.
@@ -20,7 +21,6 @@ class YoinMobileSoundLab extends ConsumerStatefulWidget {
 
 class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
   SoundLabConfig? _draft;
-  SoundLabConfig? _savedBeforeBypass;
   Timer? _commitTimer;
   int _activeBand = -1;
 
@@ -50,7 +50,6 @@ class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
   void _stage(SoundLabConfig next, {bool immediate = false}) {
     setState(() {
       _draft = next;
-      if (next.isModified) _savedBeforeBypass = null;
     });
     if (immediate) {
       _commitTimer?.cancel();
@@ -86,14 +85,7 @@ class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
 
   void _toggleBypass(SoundLabConfig current) {
     HapticFeedback.selectionClick();
-    if (_savedBeforeBypass != null) {
-      final restored = _savedBeforeBypass!;
-      setState(() => _savedBeforeBypass = null);
-      _stage(restored, immediate: true);
-    } else if (current.isModified) {
-      setState(() => _savedBeforeBypass = current);
-      _stage(const SoundLabConfig(), immediate: true);
-    }
+    _stage(current.copyWith(bypassDsp: !current.bypassDsp), immediate: true);
   }
 
   @override
@@ -105,7 +97,7 @@ class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
     final isMono = spec.skin == YoinSkin.monolith;
     final lab = _eff(state.soundLab);
     final activePreset = lab.activePresetId;
-    final isBypassed = _savedBeforeBypass != null;
+    final isBypassed = lab.bypassDsp;
 
     return DraggableScrollableSheet(
       initialChildSize: 0.86,
@@ -198,7 +190,6 @@ class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
                     spec: spec,
                     onTap: () {
                       HapticFeedback.lightImpact();
-                      setState(() => _savedBeforeBypass = null);
                       _stage(const SoundLabConfig(), immediate: true);
                     },
                   ),
@@ -222,7 +213,6 @@ class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
                     spec: spec,
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _savedBeforeBypass = null);
                       _stage(lab.applyPreset(p), immediate: true);
                     },
                   );
@@ -487,6 +477,27 @@ class _YoinMobileSoundLabState extends ConsumerState<YoinMobileSoundLab> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+
+            // Sprint 1 Output Hygiene, ReplayGain & AutoEQ Bay
+            YoinAudioHygienePanel(
+              spec: spec,
+              lab: lab,
+              telemetry: state.audioTelemetry,
+              devices: state.availableAudioDevices,
+              compact: true,
+              onStageConfig: (next, {bool immediate = false}) =>
+                  _stage(next, immediate: immediate),
+              onSelectDevice: (dev) => ref
+                  .read(yoinPlayerProvider.notifier)
+                  .setAudioOutputDevice(dev),
+              onApplyAutoEq: (profile) => ref
+                  .read(yoinPlayerProvider.notifier)
+                  .applyAutoEqPreset(profile),
+              onImportAutoEqTxt: (name, txt) => ref
+                  .read(yoinPlayerProvider.notifier)
+                  .importAutoEqParametricTxt(name, txt),
             ),
           ],
         ),

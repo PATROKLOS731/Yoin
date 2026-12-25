@@ -1,4 +1,6 @@
 import 'auto_fetch_popup.dart';
+import 'yoin_apex_suite_section.dart';
+import 'yoin_pro_studio_section.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -964,7 +966,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
                       ),
                       child: Text(
-                        'MADE IN INDIA \u{1F1EE}\u{1F1F3}  •  YOIN v1.0.0',
+                        'MADE IN INDIA \u{1F1EE}\u{1F1F3}  •  YOIN v1.5.0',
                         style: TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 10.5,
@@ -975,6 +977,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                   ),
+                  const YoinProStudioSection(),
+                  const YoinApexSuiteSection(),
+                  const SizedBox(height: 12),
                   const YoinUpdateCard(),
                   const SizedBox(height: 20),
                   const YoinEngineFooter(),

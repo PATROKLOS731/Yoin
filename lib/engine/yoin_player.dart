@@ -21,6 +21,11 @@ import 'media_name_cleaner.dart';
 import 'play_history_store.dart';
 import 'play_stats_store.dart';
 import 'session_store.dart';
+import 'audio_telemetry.dart';
+import 'autoeq_engine.dart';
+import 'crash_diagnostics.dart';
+import 'library_search_index.dart';
+import 'scrobble_engine.dart';
 import 'sound_lab_store.dart';
 import 'spotify_youtube_bridge.dart';
 import 'stream_cache.dart';
@@ -29,6 +34,8 @@ import 'yoin_audio_focus.dart';
 import 'yoin_audio_handler.dart';
 import 'yoin_db.dart';
 import 'yoin_shake_bridge.dart';
+import 'android_usb_dac.dart';
+import 'dap_mode_store.dart';
 import 'yoin_widget_bridge.dart';
 
 final yoinCorePlayerProvider = Provider<Player>((ref) {
@@ -68,6 +75,9 @@ class YoinPlayerState {
     this.savedHighlight,
     this.highlightsMode = false,
     this.lyricsOffsetMs = 0,
+    this.isBuffering = false,
+    this.audioTelemetry = const AudioTelemetry(),
+    this.availableAudioDevices = const [],
   });
 
   final List<YoinTrack> queue;
@@ -99,6 +109,9 @@ class YoinPlayerState {
   final HighlightRange? savedHighlight;
   final bool highlightsMode;
   final int lyricsOffsetMs;
+  final bool isBuffering;
+  final AudioTelemetry audioTelemetry;
+  final List<AudioDevice> availableAudioDevices;
 
   YoinTrack? get currentTrack =>
       (currentIndex >= 0 && currentIndex < queue.length)
@@ -141,6 +154,9 @@ class YoinPlayerState {
     bool clearHighlight = false,
     bool? highlightsMode,
     int? lyricsOffsetMs,
+    bool? isBuffering,
+    AudioTelemetry? audioTelemetry,
+    List<AudioDevice>? availableAudioDevices,
   }) {
     return YoinPlayerState(
       queue: queue ?? this.queue,
@@ -177,6 +193,9 @@ class YoinPlayerState {
           clearHighlight ? null : (savedHighlight ?? this.savedHighlight),
       highlightsMode: highlightsMode ?? this.highlightsMode,
       lyricsOffsetMs: lyricsOffsetMs ?? this.lyricsOffsetMs,
+      isBuffering: isBuffering ?? this.isBuffering,
+      audioTelemetry: audioTelemetry ?? this.audioTelemetry,
+      availableAudioDevices: availableAudioDevices ?? this.availableAudioDevices,
     );
   }
 }
@@ -201,6 +220,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   int _lastSavedSec = -10;
   int _pendingStatSeconds = 0;
   bool _countedPlayForCurrent = false;
+  bool _scrobbledCurrent = false;
   bool _advancingAuto = false;
   bool _fetchingRadio = false;
   bool _highlightAdvancing = false;
@@ -219,19 +239,46 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   int _lastManualNavMs = 0;
   DateTime _navGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
-  // Cached DSP values so flat playback never thrashes mpv's filter graph
+  // Cached DSP & output hygiene values so track switches never thrash libmpv
   String? _lastAppliedAf;
   double? _lastAppliedRate;
   double? _lastAppliedPitch;
   bool? _lastAppliedPitchCorr;
+  String? _lastAppliedVid;
+  String? _lastAppliedRgMode;
+  double? _lastAppliedRgPreamp;
+  double? _lastAppliedRgFallback;
+  bool? _lastAppliedRgClip;
+  bool? _lastAppliedExclusive;
+  String _activeDeviceKey = '';
+  bool _engineReady = false;
+  bool _loadingDeviceProfile = false;
+  bool? _lastAppliedBitPerfect;
+  bool? _lastAppliedGapless;
+  int? _gaplessAppendedIndex;
+  int _gaplessAppendedGen = -1;
 
   List<YoinTrack> get localLibrary => _knownLocalLibrary;
 
   void setLocalLibraryReference(List<YoinTrack> tracks) {
     _knownLocalLibrary = tracks;
+    LibrarySearchIndex.instance.rebuild(tracks);
+    _audioHandler?.setBrowseLibrary(tracks);
+    unawaited(YoinDb.indexTracksFts(tracks));
+  }
+
+  void _cancelPendingGaplessPreload() {
+    if (_gaplessAppendedIndex == null) return;
+    _gaplessAppendedIndex = null;
+    unawaited(() async {
+      try {
+        await (player.platform as dynamic).command(['playlist-clear']);
+      } catch (_) {}
+    }());
   }
 
   void _armNavigationGrace([int graceMs = 900]) {
+    _cancelPendingGaplessPreload();
     _navGraceUntil = DateTime.now().add(Duration(milliseconds: graceMs));
   }
 
@@ -252,12 +299,25 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _audioHandler?.onSkipNextRequested = () => next();
     _audioHandler?.onSkipPreviousRequested = () => previous();
     _audioHandler?.onSeekRequested = (pos) => seek(pos);
+    _audioHandler?.onPlayQueueRequested = (tracks, idx) => playTracks(tracks, startIndex: idx);
 
     YoinWidgetBridge.init(
       onPlayPause: () => togglePlayPause(),
       onNext: () => next(),
       onPrevious: () => previous(),
       onToggleFavorite: () => toggleFavoriteCurrent(),
+      onToggleShuffle: () => toggleShuffle(),
+      onCycleRepeat: () => cycleRepeat(),
+      onJumpToQueueIndex: (idx) => jumpToQueueIndex(idx),
+    );
+    DapModeStore.bindNativeOutputConnectListener(
+      onAudioOutputConnected: () {
+        if (!state.isPlaying && state.queue.isNotEmpty) {
+          unawaited(play());
+        }
+      },
+      onVolumeSkipNext: () => unawaited(next()),
+      onVolumeSkipPrev: () => unawaited(previous()),
     );
 
     ref.listen<ShakeConfig>(shakeSettingsProvider, (prev, next) {
@@ -305,6 +365,19 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (state.isPlaying && state.currentTrack != null) {
         _pendingStatSeconds++;
+        if (!_scrobbledCurrent) {
+          final durSec = durationNotifier.value.inSeconds;
+          final posSec = positionNotifier.value.inSeconds;
+          final threshold = (durSec > 30) ? (durSec ~/ 2).clamp(20, 30) : 20;
+          if (posSec >= threshold || _pendingStatSeconds >= threshold) {
+            _scrobbledCurrent = true;
+            unawaited(ScrobbleEngine.instance.submitScrobble(
+              state.currentTrack!,
+              override: state.activeOverride,
+              duration: durationNotifier.value,
+            ));
+          }
+        }
         if (!_countedPlayForCurrent && _pendingStatSeconds >= 5) {
           _countedPlayForCurrent = true;
           unawaited(YoinDb.recordListen(
@@ -338,17 +411,19 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         if (state.isPlaying != playing) {
           state = state.copyWith(isPlaying: playing);
           _syncHomeWidget();
+          unawaited(DapModeStore.syncScreenWakeLock(isPlaying: playing));
         }
         if (playing) {
           unawaited(YoinAudioFocusBridge.requestFocus());
         } else {
           _saveFolderResume();
           _persistSession();
+          _syncHomeWidget();
           _flushStats();
         }
       }),
       player.stream.position.listen((pos) {
-        if (_pendingSessionRestore || _openingTrack) { positionNotifier.value = Duration.zero; return; }
+        if (_pendingSessionRestore || _openingTrack || state.isBuffering) { if (_openingTrack) positionNotifier.value = Duration.zero; return; }
         if ((pos.inMilliseconds - positionNotifier.value.inMilliseconds)
                 .abs() >=
             40) {
@@ -366,6 +441,19 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         }
 
         if (_armedForCompletion && !_inNavGrace) {
+          final cueCur = state.currentTrack;
+          if (cueCur != null &&
+              cueCur.isCueTrack &&
+              cueCur.cueEndMs != null &&
+              pos.inMilliseconds >= cueCur.cueEndMs! &&
+              !_advancingAuto) {
+            _armedForCompletion = false;
+            _advancingAuto = true;
+            final gen = _playGeneration;
+            unawaited(_onPrimaryTrackCompleted(gen).whenComplete(() {
+              _advancingAuto = false;
+            }));
+          }
           _handleLoopAndHighlights(pos);
           _driveDualDeckCrossfade(pos, durationNotifier.value);
         }
@@ -374,6 +462,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
           _lastSavedSec = pos.inSeconds;
           _saveFolderResume();
           _persistSession();
+          _syncHomeWidget();
         }
       }),
       player.stream.duration.listen((dur) {
@@ -382,6 +471,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       }),
       player.stream.error.listen((err) {
         debugPrint('[YOIN MPV ERROR] $err');
+        unawaited(CrashDiagnostics.instance.log('MPV_ERROR', err));
         final lower = err.toLowerCase();
         if (lower.contains('lavfi') ||
             lower.contains('filter') ||
@@ -410,6 +500,78 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
           _advancingAuto = false;
         }));
       }),
+      player.stream.buffering.listen((buf) {
+        if (state.isBuffering != buf) {
+          state = state.copyWith(
+            isBuffering: buf,
+            audioTelemetry: state.audioTelemetry.copyWith(isBuffering: buf),
+          );
+        }
+      }),
+      player.stream.audioParams.listen((p) {
+        state = state.copyWith(
+          audioTelemetry: state.audioTelemetry.copyWith(
+            sampleRate: p.sampleRate,
+            format: p.format,
+            channels: p.hrChannels ?? p.channels,
+            channelCount: p.channelCount,
+          ),
+        );
+      }),
+      player.stream.audioBitrate.listen((br) {
+        if (br != null && br > 0) {
+          state = state.copyWith(
+            audioTelemetry: state.audioTelemetry.copyWith(bitrateBps: br),
+          );
+        }
+      }),
+      player.stream.audioDevice.listen((dev) {
+        final desc = dev.description.trim().isNotEmpty
+            ? dev.description.trim()
+            : (dev.name == 'auto' ? 'System Default' : dev.name);
+        state = state.copyWith(
+          audioTelemetry: state.audioTelemetry.copyWith(
+            deviceName: dev.name,
+            deviceDescription: desc,
+          ),
+        );
+        if (_engineReady &&
+            !_loadingDeviceProfile &&
+            dev.name.isNotEmpty &&
+            dev.name != _activeDeviceKey) {
+          _activeDeviceKey = dev.name;
+          if (state.soundLab.autoSwitchDeviceProfile) {
+            unawaited(_loadProfileForActiveDevice(dev.name));
+          }
+        }
+      }),
+      player.stream.audioDevices.listen((devices) {
+        state = state.copyWith(availableAudioDevices: devices);
+      }),
+      player.stream.playlist.listen((pl) {
+        final targetIdx = _gaplessAppendedIndex;
+        if (targetIdx != null &&
+            _gaplessAppendedGen == _playGeneration &&
+            pl.index > 0 &&
+            targetIdx >= 0 &&
+            targetIdx < state.queue.length) {
+          _gaplessAppendedIndex = null;
+          _armedForCompletion = false;
+          _armNavigationGrace(850);
+          positionNotifier.value = Duration.zero;
+          final nextTrack = state.queue[targetIdx];
+          state = state.copyWith(
+            currentIndex: targetIdx,
+            videoMode: nextTrack.isVideo ? state.videoMode : false,
+          );
+          unawaited(_onTrackActivated(nextTrack));
+          unawaited(() async {
+            try {
+              await (player.platform as dynamic).command(['playlist-remove', '0']);
+            } catch (_) {}
+          }());
+        }
+      }),
     ]);
 
     ref.onDispose(() {
@@ -433,7 +595,12 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     try {
       await player.setPlaylistMode(PlaylistMode.none);
       await _deckB.setPlaylistMode(PlaylistMode.none);
-      await (player.platform as dynamic).setProperty('gapless-audio', 'no');
+      await (player.platform as dynamic).setProperty('gapless-audio', 'yes');
+      await (player.platform as dynamic).setProperty('prefetch-playlist', 'yes');
+      await (player.platform as dynamic).setProperty('audio-samplerate', '0');
+      await (player.platform as dynamic).setProperty('audio-stream-silence', 'yes');
+      await (player.platform as dynamic).setProperty('vid', 'no');
+      _lastAppliedVid = 'no';
       await (_deckB.platform as dynamic).setProperty('gapless-audio', 'no');
     } catch (_) {}
     try {
@@ -448,8 +615,35 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         smartRadioEnabled: radioOn,
         autoFetchOnlineMeta: autoMeta,
       );
+      final initDev = player.state.audioDevice;
+      _activeDeviceKey = initDev.name;
+      if (lab.autoSwitchDeviceProfile &&
+          initDev.name.isNotEmpty &&
+          initDev.name != 'auto') {
+        final devCfg = await SoundLabStore.loadForDevice(initDev.name);
+        if (devCfg != null) {
+          state = state.copyWith(soundLab: devCfg);
+        }
+      }
+      state = state.copyWith(
+        availableAudioDevices: player.state.audioDevices,
+        audioTelemetry: state.audioTelemetry.copyWith(
+          deviceName: initDev.name,
+          deviceDescription: initDev.description.trim().isNotEmpty
+              ? initDev.description.trim()
+              : 'System Default',
+          isExclusive: state.soundLab.exclusiveOutput || state.soundLab.bitPerfectMode,
+          replayGainMode: state.soundLab.replayGainMode,
+          dspBypassed: state.soundLab.bypassDsp,
+          bitPerfect: state.soundLab.bitPerfectMode,
+          gaplessEnabled: state.soundLab.gaplessPlayback,
+        ),
+      );
+      _engineReady = true;
       await _applyAudioDsp(force: true);
-    } catch (_) {}
+    } catch (_) {
+      _engineReady = true;
+    }
 
     try {
       final saved = await SessionStore.load();
@@ -466,6 +660,10 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
           isPlaying: false,
         );
         await _onTrackActivated(saved.queue[saved.currentIndex]);
+        final dapCfg = await DapModeStore.load();
+        if (dapCfg.autoResumeOnLaunch) {
+          unawaited(play());
+        }
       }
     } catch (_) {}
   }
@@ -484,6 +682,40 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   void _driveDualDeckCrossfade(Duration pos, Duration dur) {
     if (!state.isPlaying || _openingTrack || _inNavGrace) return;
     final cf = state.crossfadeSeconds;
+    if (cf <= 0 &&
+        state.soundLab.gaplessPlayback &&
+        dur.inSeconds >= 6 &&
+        state.queue.length >= 2 &&
+        _gaplessAppendedIndex == null) {
+      final cur = state.currentTrack;
+      final remMs = dur.inMilliseconds - pos.inMilliseconds;
+      if (cur != null &&
+          !cur.isVideo &&
+          !cur.isStream &&
+          !cur.isCueTrack &&
+          remMs > 300 &&
+          remMs <= 2600) {
+        final nextIdx = _computeNextIndex(isManual: false);
+        if (nextIdx != null && nextIdx != state.currentIndex) {
+          final nextTrack = state.queue[nextIdx];
+          if (!nextTrack.isVideo && !nextTrack.isStream && !nextTrack.isCueTrack) {
+            _gaplessAppendedIndex = nextIdx;
+            _gaplessAppendedGen = _playGeneration;
+            unawaited(() async {
+              try {
+                await (player.platform as dynamic).command([
+                  'loadfile',
+                  nextTrack.playbackPath,
+                  'append',
+                ]);
+              } catch (_) {
+                _gaplessAppendedIndex = null;
+              }
+            }());
+          }
+        }
+      }
+    }
     if (cf <= 0 || dur.inSeconds <= cf * 2 + 3 || state.queue.length < 2) {
       return;
     }
@@ -616,14 +848,118 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     return isManual ? 0 : null;
   }
 
+  Future<void> _loadProfileForActiveDevice(String deviceKey) async {
+    _loadingDeviceProfile = true;
+    try {
+      final devCfg = await SoundLabStore.loadForDevice(deviceKey);
+      if (devCfg != null) {
+        state = state.copyWith(
+          soundLab: devCfg,
+          audioTelemetry: state.audioTelemetry.copyWith(
+            isExclusive: devCfg.exclusiveOutput,
+            replayGainMode: devCfg.replayGainMode,
+            dspBypassed: devCfg.bypassDsp,
+          ),
+        );
+        await _applyAudioDsp();
+      }
+    } finally {
+      _loadingDeviceProfile = false;
+    }
+  }
+
   Future<void> _applyAudioDsp({bool force = false}) async {
     final lab = state.soundLab;
     final profile = state.activeProfile;
-    final effectiveSpeed =
-        (profile.speed * lab.speed * lab.fxSpeedMultiplier).clamp(0.5, 2.0);
-    final af = lab.isModified ? lab.buildMpvFilter() : profile.mpvAudioFilter;
+    final bypassAll = lab.dspEffectivelyBypassed;
+    final effectiveSpeed = bypassAll
+        ? 1.0
+        : (profile.speed * lab.speed * lab.fxSpeedMultiplier).clamp(0.5, 2.0);
+    final af = bypassAll
+        ? ''
+        : (lab.isModified ? lab.buildMpvFilter() : profile.mpvAudioFilter);
     final pitchRatio = lab.pitchRatio;
     final pitchCorr = lab.pitchCorrectionEnabled;
+
+    // 0. Bit-Perfect Direct Mode & True Gapless property sync
+    if (force || _lastAppliedBitPerfect != lab.bitPerfectMode) {
+      if (Platform.isAndroid) {
+        unawaited(AndroidUsbDacEngine.setBitPerfectUsbDac(
+          enable: lab.bitPerfectMode,
+          sampleRate: state.audioTelemetry.sampleRate ?? 0,
+        ));
+      }
+      _lastAppliedBitPerfect = lab.bitPerfectMode;
+      try {
+        await (player.platform as dynamic).setProperty('audio-samplerate', '0');
+        await (player.platform as dynamic).setProperty(
+          'audio-format',
+          lab.bitPerfectMode ? 'no' : 'no',
+        );
+      } catch (_) {}
+    }
+    if (force || _lastAppliedGapless != lab.gaplessPlayback) {
+      _lastAppliedGapless = lab.gaplessPlayback;
+      try {
+        await (player.platform as dynamic).setProperty(
+          'gapless-audio',
+          lab.gaplessPlayback ? 'yes' : 'no',
+        );
+      } catch (_) {}
+    }
+
+    // 1. Native libmpv ReplayGain (disabled in Bit-Perfect mode)
+    final rgMode = lab.bitPerfectMode
+        ? 'no'
+        : (lab.replayGainMode == 'track'
+            ? 'track'
+            : (lab.replayGainMode == 'album' ? 'album' : 'no'));
+    if (force || _lastAppliedRgMode != rgMode) {
+      _lastAppliedRgMode = rgMode;
+      try {
+        await (player.platform as dynamic).setProperty('replaygain', rgMode);
+      } catch (_) {}
+    }
+    if (force || _lastAppliedRgPreamp != lab.replayGainPreampDb) {
+      _lastAppliedRgPreamp = lab.replayGainPreampDb;
+      try {
+        await (player.platform as dynamic).setProperty(
+          'replaygain-preamp',
+          lab.replayGainPreampDb.toStringAsFixed(1),
+        );
+      } catch (_) {}
+    }
+    if (force || _lastAppliedRgFallback != lab.replayGainFallbackDb) {
+      _lastAppliedRgFallback = lab.replayGainFallbackDb;
+      try {
+        await (player.platform as dynamic).setProperty(
+          'replaygain-fallback',
+          lab.replayGainFallbackDb.toStringAsFixed(1),
+        );
+      } catch (_) {}
+    }
+    if (force || _lastAppliedRgClip != lab.replayGainPreventClip) {
+      _lastAppliedRgClip = lab.replayGainPreventClip;
+      try {
+        await (player.platform as dynamic).setProperty(
+          'replaygain-clip',
+          lab.replayGainPreventClip ? 'no' : 'yes',
+        );
+      } catch (_) {}
+    }
+
+    // 2. Windows WASAPI Exclusive Mode (auto-enabled in Bit-Perfect Direct mode)
+    final wantExclusive = lab.exclusiveOutput || lab.bitPerfectMode;
+    if (Platform.isWindows &&
+        (force || _lastAppliedExclusive != wantExclusive)) {
+      _lastAppliedExclusive = wantExclusive;
+      try {
+        await (player.platform as dynamic).setProperty(
+          'audio-exclusive',
+          wantExclusive ? 'yes' : 'no',
+        );
+      } catch (_) {}
+    }
 
     if (force || _lastAppliedPitchCorr != pitchCorr) {
       _lastAppliedPitchCorr = pitchCorr;
@@ -653,7 +989,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _lastAppliedAf = af;
     _lastAppliedPitch = pitchRatio;
 
-    if (lab.pitchSemitones.abs() >= 0.05) {
+    if (!lab.dspEffectivelyBypassed && lab.pitchSemitones.abs() >= 0.05) {
       try {
         await (player.platform as dynamic).setProperty('af', '');
       } catch (_) {}
@@ -680,9 +1016,78 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   }
 
   Future<void> updateSoundLab(SoundLabConfig cfg) async {
-    state = state.copyWith(soundLab: cfg);
+    state = state.copyWith(
+      soundLab: cfg,
+      audioTelemetry: state.audioTelemetry.copyWith(
+        isExclusive: cfg.exclusiveOutput || cfg.bitPerfectMode,
+        replayGainMode: cfg.replayGainMode,
+        dspBypassed: cfg.bypassDsp,
+        bitPerfect: cfg.bitPerfectMode,
+        gaplessEnabled: cfg.gaplessPlayback,
+      ),
+    );
     await SoundLabStore.save(cfg);
+    if (cfg.autoSwitchDeviceProfile &&
+        _activeDeviceKey.isNotEmpty &&
+        _activeDeviceKey != 'auto') {
+      await SoundLabStore.saveForDevice(_activeDeviceKey, cfg);
+    }
     await _applyAudioDsp();
+  }
+
+  Future<void> setAudioOutputDevice(AudioDevice device) async {
+    try {
+      await player.setAudioDevice(device);
+    } catch (_) {}
+  }
+
+  Future<void> toggleDspBypass() async {
+    await updateSoundLab(
+      state.soundLab.copyWith(bypassDsp: !state.soundLab.bypassDsp),
+    );
+  }
+
+  Future<void> setReplayGainMode(String mode) async {
+    final safe =
+        SoundLabConfig.replayGainModes.containsKey(mode) ? mode : 'off';
+    await updateSoundLab(state.soundLab.copyWith(replayGainMode: safe));
+  }
+
+  Future<void> toggleExclusiveOutput() async {
+    await updateSoundLab(
+      state.soundLab.copyWith(exclusiveOutput: !state.soundLab.exclusiveOutput),
+    );
+  }
+
+  Future<void> applyAutoEqPreset(AutoEqProfile? profile) async {
+    if (profile == null) {
+      await updateSoundLab(state.soundLab.copyWith(clearAutoEq: true));
+      return;
+    }
+    await updateSoundLab(
+      state.soundLab.copyWith(
+        autoEqName: profile.name,
+        autoEqFilter: profile.buildLavfiFragment(),
+        autoEqPreampDb: profile.preampDb,
+      ),
+    );
+  }
+
+  /// Imports a standard AutoEQ / squig.link ParametricEQ.txt string.
+  /// Returns null on success or an error message if parsing failed.
+  Future<String?> importAutoEqParametricTxt(String name, String rawTxt) async {
+    final parsed = AutoEqEngine.parseParametricTxt(name: name, rawText: rawTxt);
+    if (parsed == null) {
+      return 'No valid AutoEQ Filter lines found (expected "Filter 1: ON PK Fc ... Hz Gain ... dB Q ...").';
+    }
+    await applyAutoEqPreset(parsed);
+    return null;
+  }
+
+  Future<void> clearCurrentDeviceProfile() async {
+    if (_activeDeviceKey.isNotEmpty && _activeDeviceKey != 'auto') {
+      await SoundLabStore.clearForDevice(_activeDeviceKey);
+    }
   }
 
   Future<void> toggleSmartRadio() async {
@@ -869,6 +1274,8 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _loadedTrackPath = track.path;
     _lastSavedSec = -10;
     _countedPlayForCurrent = false;
+    _scrobbledCurrent = false;
+    unawaited(ScrobbleEngine.instance.notifyNowPlaying(track));
 
     final results = await Future.wait<dynamic>([
       track.isStream
@@ -953,7 +1360,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _syncHomeWidget(forceArt: true);
     _persistSession();
 
-    if (state.autoFetchOnlineMeta || track.isStream) {
+    if (!DapModeStore.cached.offlineOnly && (state.autoFetchOnlineMeta || track.isStream)) {
       if (artBytes == null && !track.isVideo) {
         unawaited(fetchCoverOnline(forceRetry: false));
       }
@@ -981,6 +1388,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     final wasDeckBActive = _deckBActive;
     _deckBActive = false;
     _deckBTargetIndex = null;
+    _gaplessAppendedIndex = null;
     _loadedTrackPath = null;
     positionNotifier.value = startPosition ?? Duration.zero;
     durationNotifier.value = Duration.zero;
@@ -1048,14 +1456,22 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
             )
           : Media(playable);
 
-      try {
-        await (player.platform as dynamic).setProperty(
-          'vid',
-          track.isVideo ? 'auto' : 'no',
-        );
-      } catch (_) {}
+      final wantVid = track.isVideo ? 'auto' : 'no';
+      if (_lastAppliedVid != wantVid) {
+        _lastAppliedVid = wantVid;
+        try {
+          await (player.platform as dynamic).setProperty('vid', wantVid);
+        } catch (_) {}
+      }
 
       await player.open(media, play: autoPlay);
+      if (track.isCueTrack &&
+          startPosition == null &&
+          (track.cueStartMs ?? 0) > 0) {
+        try {
+          await player.seek(Duration(milliseconds: track.cueStartMs!));
+        } catch (_) {}
+      }
       if (gen != _playGeneration) return;
 
       unawaited(_onTrackActivated(track));
@@ -1547,7 +1963,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _persistSession();
   }
 
-  void _syncHomeWidget({bool forceArt = false}) {
+  void _syncHomeWidget({bool forceArt = false, bool forceQueue = false}) {
     final activeSkin = ref.read(yoinVisualSettingsProvider).skin.name;
     final track = state.currentTrack;
     if (track == null) {
@@ -1557,11 +1973,18 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         artist: 'Tap to open Yoin',
         isPlaying: false,
         isFavorite: false,
+        isShuffle: state.isShuffle,
+        repeatMode: state.repeatMode.name,
+        telemetry: 'OFFLINE DAP',
+        queueHeader: 'UP NEXT · EMPTY',
+        queueItems: const [],
         skin: activeSkin,
         forceArt: false,
+        forceQueue: forceQueue,
       ));
       return;
     }
+
     final parsed = MediaNameCleaner.parse(track.title);
     final title = state.activeOverride?.customTitle ??
         (track.artistOverride != null ? track.title : parsed.title);
@@ -1569,17 +1992,54 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         track.artistOverride ??
         parsed.artist ??
         track.extension;
+
+    // Build interactive 25-track Queue window starting at current track (wrapping around)
+    final queue = state.queue;
+    final curIdx = state.currentIndex.clamp(0, queue.isEmpty ? 0 : queue.length - 1);
+    final widgetQueue = <YoinWidgetQueueEntry>[];
+    if (queue.isNotEmpty) {
+      final count = queue.length < 25 ? queue.length : 25;
+      for (var offset = 0; offset < count; offset++) {
+        final idx = (curIdx + offset) % queue.length;
+        final qt = queue[idx];
+        final qp = MediaNameCleaner.parse(qt.title);
+        final qTitle = qt.artistOverride != null ? qt.title : qp.title;
+        final qArtist = qt.artistOverride ?? qp.artist ?? qt.extension;
+        widgetQueue.add(YoinWidgetQueueEntry(
+          index: idx,
+          title: qTitle,
+          artist: qArtist,
+          ext: qt.extension,
+          isCurrent: idx == curIdx,
+        ));
+      }
+    }
+
+    final telem = state.audioTelemetry.sampleRate != null
+        ? '${track.extension} · ${state.audioTelemetry.sampleRateLabel}'
+        : track.extension;
+
     unawaited(YoinWidgetBridge.sync(
       trackPath: track.path,
       title: title,
       artist: artist,
       isPlaying: state.isPlaying,
       isFavorite: state.isFavorite,
+      isShuffle: state.isShuffle,
+      repeatMode: state.repeatMode.name,
+      telemetry: telem,
+      positionMs: positionNotifier.value.inMilliseconds,
+      durationMs: durationNotifier.value.inMilliseconds,
+      queueHeader: 'UP NEXT · ${curIdx + 1} / ${queue.length}',
+      queueItems: widgetQueue,
       skin: activeSkin,
       artBytes: state.currentArtBytes,
       forceArt: forceArt,
+      forceQueue: forceQueue,
     ));
   }
+
+  void refreshHomeWidgetNow() => _syncHomeWidget(forceArt: true, forceQueue: true);
 
   Future<void> reorderQueue(int oldIndex, int newIndex) async {
     if (oldIndex < 0 || oldIndex >= state.queue.length) return;
@@ -1599,8 +2059,10 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       curIdx += 1;
     }
 
+    _cancelPendingGaplessPreload();
     state = state.copyWith(queue: updated, currentIndex: curIdx);
     _persistSession();
+    _syncHomeWidget(forceQueue: true);
   }
 
   Future<void> removeFromQueue(int index) async {
@@ -1624,8 +2086,10 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     }
 
     if (index < curIdx) curIdx -= 1;
+    _cancelPendingGaplessPreload();
     state = state.copyWith(queue: updated, currentIndex: curIdx);
     _persistSession();
+    _syncHomeWidget(forceQueue: true);
   }
 
   Future<void> adjustLyricsOffset(int deltaMs) async {
@@ -1684,8 +2148,10 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     final cur = state.currentTrack;
     if (cur == null || state.queue.length <= 1) return;
     final kept = state.queue.sublist(0, state.currentIndex + 1);
+    _cancelPendingGaplessPreload();
     state = state.copyWith(queue: kept);
     _persistSession();
+    _syncHomeWidget(forceQueue: true);
   }
 
   void _syncGlobalShake(ShakeConfig cfg) {

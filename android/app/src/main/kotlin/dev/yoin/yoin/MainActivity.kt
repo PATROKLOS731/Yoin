@@ -13,7 +13,10 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.SystemClock
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.media.audiofx.Visualizer
@@ -23,6 +26,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.KeyEvent
 import android.view.WindowManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -43,6 +47,9 @@ class MainActivity : AudioServiceActivity() {
     private var audioVisualizer: Visualizer? = null
 
     private var focusChannel: MethodChannel? = null
+    private var dapChannel: MethodChannel? = null
+    private var audioDeviceCb: Any? = null
+    private var audioCbRegisteredAtMs: Long = 0L
     private var focusRequestObj: Any? = null
     private var noisyReceiverRegistered = false
 
@@ -217,37 +224,53 @@ class MainActivity : AudioServiceActivity() {
                 val artist = call.argument<String>("artist") ?: "Yoin"
                 val isPlaying = call.argument<Boolean>("isPlaying") ?: false
                 val isFavorite = call.argument<Boolean>("isFavorite") ?: false
-                val skin = call.argument<String>("skin") ?: "hifi"
+                val isShuffle = call.argument<Boolean>("isShuffle") ?: false
+                val repeatMode = call.argument<String>("repeatMode") ?: "loop"
+                val telemetry = call.argument<String>("telemetry") ?: ""
+                val progressPermille = call.argument<Int>("progressPermille") ?: 0
+                val queueHeader = call.argument<String>("queueHeader") ?: "UP NEXT · QUEUE"
+                val queueJson = call.argument<String>("queueJson") ?: "[]"
+                val queueChanged = call.argument<Boolean>("queueChanged") ?: false
+                val skin = call.argument<String>("skin") ?: "obsidianGold"
                 val sendArt = call.argument<Boolean>("sendArt") ?: false
                 val artBytes = call.argument<ByteArray>("artBytes")
 
                 bgExecutor.execute {
                     try {
-                    val prefs = getSharedPreferences(YoinWidgetProvider.PREFS, Context.MODE_PRIVATE)
-                    val editor = prefs.edit()
-                        .putString("title", title)
-                        .putString("artist", artist)
-                        .putBoolean("isPlaying", isPlaying)
-                        .putBoolean("isFavorite", isFavorite)
-                        .putString("skin", skin)
+                        val prefs = getSharedPreferences(YoinWidgetProvider.PREFS, Context.MODE_PRIVATE)
+                        val editor = prefs.edit()
+                            .putString("title", title)
+                            .putString("artist", artist)
+                            .putBoolean("isPlaying", isPlaying)
+                            .putBoolean("isFavorite", isFavorite)
+                            .putBoolean("isShuffle", isShuffle)
+                            .putString("repeatMode", repeatMode)
+                            .putString("telemetry", telemetry)
+                            .putInt("progressPermille", progressPermille)
+                            .putString("queueHeader", queueHeader)
+                            .putString("skin", skin)
 
-                    if (sendArt) {
-                        val artFile = File(cacheDir, "yoin_widget_art.jpg")
-                        if (artBytes != null && artBytes.isNotEmpty()) {
-                            try {
-                                FileOutputStream(artFile).use { it.write(artBytes) }
-                                editor.putString("artPath", artFile.absolutePath)
-                            } catch (_: Throwable) {}
-                        } else {
-                            if (artFile.exists()) artFile.delete()
-                            editor.remove("artPath")
+                        if (queueChanged) {
+                            editor.putString("queueJson", queueJson)
                         }
-                    }
-                    editor.apply()
-                    mainHandler.post {
-                        YoinWidgetProvider.updateAll(this@MainActivity)
-                        result.success(null)
-                    }
+
+                        if (sendArt) {
+                            val artFile = File(cacheDir, "yoin_widget_art.jpg")
+                            if (artBytes != null && artBytes.isNotEmpty()) {
+                                try {
+                                    FileOutputStream(artFile).use { it.write(artBytes) }
+                                    editor.putString("artPath", artFile.absolutePath)
+                                } catch (_: Throwable) {}
+                            } else {
+                                if (artFile.exists()) artFile.delete()
+                                editor.remove("artPath")
+                            }
+                        }
+                        editor.apply()
+                        mainHandler.post {
+                            YoinWidgetProvider.updateAll(this@MainActivity, notifyQueue = queueChanged)
+                            result.success(null)
+                        }
                     } catch (t: Throwable) {
                         mainHandler.post { result.error("WIDGET_ERR", t.message, null) }
                     }
@@ -256,6 +279,42 @@ class MainActivity : AudioServiceActivity() {
                 result.notImplemented()
             }
         }
+
+        // 2b. Dedicated DAP Mode Hardware Connect Listener (Wired IEM / USB-C DAC / Bluetooth)
+        dapChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/dap")
+        registerDapOutputCallback()
+
+        // 2c. Android USB-C DAC Inspector & API 34+ Bit-Perfect Mixer Channel
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/usb_dac")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "inspectOutputs" -> result.success(YoinAndroidAudioPro.inspectOutputs(this@MainActivity))
+                    "setBitPerfectUsbDac" -> {
+                        val enable = call.argument<Boolean>("enable") ?: false
+                        val sampleRate = call.argument<Int>("sampleRate") ?: 0
+                        result.success(YoinAndroidAudioPro.setBitPerfectUsbDac(this@MainActivity, enable, sampleRate))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // 2d. Native Android MediaCodec Offline ReplayGain / DR / BPM Audio Analyzer
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/audio_analyzer")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "analyzeFile") {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.success(mapOf("ok" to false, "error" to "Empty path"))
+                        return@setMethodCallHandler
+                    }
+                    bgExecutor.execute {
+                        val res = YoinAndroidAudioPro.analyzeAudioFile(path)
+                        mainHandler.post { result.success(res) }
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
 
         // 3. Native Real-Time FFT Stream (64 logarithmic bands)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/fft")
@@ -266,6 +325,7 @@ class MainActivity : AudioServiceActivity() {
 
                 override fun onCancel(arguments: Any?) {
                     stopFftVisualizer()
+        unregisterDapOutputCallback()
                 }
             })
 
@@ -373,6 +433,7 @@ class MainActivity : AudioServiceActivity() {
 
     private fun startFftVisualizer(events: EventChannel.EventSink?) {
         stopFftVisualizer()
+        unregisterDapOutputCallback()
         if (events == null) return
         try {
             val vis = Visualizer(0)
@@ -427,8 +488,83 @@ class MainActivity : AudioServiceActivity() {
         audioVisualizer = null
     }
 
+    private fun registerDapOutputCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || audioDeviceCb != null) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioCbRegisteredAtMs = SystemClock.elapsedRealtime()
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    if (SystemClock.elapsedRealtime() - audioCbRegisteredAtMs < 2000L) return
+                    val list = addedDevices ?: return
+                    for (dev in list) {
+                        if (!dev.isSink) continue
+                        val t = dev.type
+                        val isExternalOutput = t == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            t == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                            t == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                (t == AudioDeviceInfo.TYPE_BLE_HEADSET || t == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+                        if (isExternalOutput) {
+                            mainHandler.post {
+                                try {
+                                    dapChannel?.invokeMethod("outputConnected", dev.productName?.toString() ?: "Audio Output")
+                                } catch (_: Throwable) {}
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            am.registerAudioDeviceCallback(cb, mainHandler)
+            audioDeviceCb = cb
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterDapOutputCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val cb = audioDeviceCb as? AudioDeviceCallback ?: return
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.unregisterAudioDeviceCallback(cb)
+        } catch (_: Throwable) {}
+        audioDeviceCb = null
+    }
+
+    private var lastVolUpMs: Long = 0L
+    private var lastVolDownMs: Long = 0L
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && event.repeatCount == 0) {
+            val now = SystemClock.elapsedRealtime()
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                if (now - lastVolUpMs in 60L..340L) {
+                    lastVolUpMs = 0L
+                    mainHandler.post {
+                        try { dapChannel?.invokeMethod("volumeSkip", "next") } catch (_: Throwable) {}
+                    }
+                    return true
+                }
+                lastVolUpMs = now
+            } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                if (now - lastVolDownMs in 60L..340L) {
+                    lastVolDownMs = 0L
+                    mainHandler.post {
+                        try { dapChannel?.invokeMethod("volumeSkip", "prev") } catch (_: Throwable) {}
+                    }
+                    return true
+                }
+                lastVolDownMs = now
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onDestroy() {
         stopFftVisualizer()
+        unregisterDapOutputCallback()
         stopShakeDetector()
         abandonNativeAudioFocus()
         if (noisyReceiverRegistered) {
