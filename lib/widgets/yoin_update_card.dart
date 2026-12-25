@@ -20,11 +20,13 @@ class _YoinUpdateCardState extends ConsumerState<YoinUpdateCard> {
   static const _androidSysUi = MethodChannel('dev.yoin/system_ui');
 
   bool _checking = false;
+  bool _applying = false;
+  double _progress = 0.0;
   YoinUpdateInfo? _info;
   String? _statusMsg;
 
   Future<void> _check() async {
-    if (_checking) return;
+    if (_checking || _applying) return;
     setState(() {
       _checking = true;
       _statusMsg = null;
@@ -38,8 +40,41 @@ class _YoinUpdateCardState extends ConsumerState<YoinUpdateCard> {
       if (result == null) {
         _statusMsg = 'Could not reach GitHub Releases. Check connection.';
       } else if (!result.hasUpdate) {
-        _statusMsg = 'You are on the latest release (v${result.currentVersion}).';
+        _statusMsg =
+            'You are on the latest release (v${result.currentVersion}).';
       }
+    });
+  }
+
+  Future<void> _runWindowsAutoUpdate({
+    required String url,
+    required bool isUpdateOnly,
+  }) async {
+    if (_applying) return;
+    setState(() {
+      _applying = true;
+      _progress = 0.02;
+      _statusMsg = isUpdateOnly
+          ? 'Starting fast in-place update...'
+          : 'Starting complete ZIP install...';
+    });
+
+    final err = await YoinUpdater.downloadAndApplyWindowsUpdate(
+      url: url,
+      isUpdateOnly: isUpdateOnly,
+      onProgress: (p, msg) {
+        if (!mounted) return;
+        setState(() {
+          _progress = p;
+          _statusMsg = msg;
+        });
+      },
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _applying = false;
+      if (err != null) _statusMsg = err;
     });
   }
 
@@ -148,6 +183,7 @@ class _YoinUpdateCardState extends ConsumerState<YoinUpdateCard> {
             ),
           ),
 
+        // Software Update Card (Dual Windows Options: Fast Update-Only vs Complete ZIP)
         Container(
           margin: const EdgeInsets.only(top: 14),
           padding: const EdgeInsets.all(14),
@@ -155,21 +191,18 @@ class _YoinUpdateCardState extends ConsumerState<YoinUpdateCard> {
             color: Colors.white.withValues(alpha: isMono ? 0.0 : 0.04),
             borderRadius: BorderRadius.circular(spec.controlRadius),
             border: Border.all(
-              color: (info != null && info.hasUpdate)
+              color: (info?.hasUpdate == true)
                   ? spec.accent.withValues(alpha: 0.78)
                   : spec.borderColor.withValues(alpha: 0.45),
             ),
           ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  Icon(
-                    Icons.system_update_alt_rounded,
-                    size: 18,
-                    color: spec.accent,
-                  ),
+                  Icon(Icons.system_update_alt_rounded,
+                      size: 18, color: spec.accent),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -181,13 +214,13 @@ class _YoinUpdateCardState extends ConsumerState<YoinUpdateCard> {
                               : 'Software Updates',
                           style: TextStyle(
                             fontFamily: spec.fontFamily,
-                            fontSize: 13.5,
+                            fontSize: 13.0,
                             fontWeight: FontWeight.w800,
                             color: spec.textPrimary,
                           ),
                         ),
                         Text(
-                          'v${YoinUpdater.currentVersion} • $platformTag • GitHub Releases',
+                          'v${YoinUpdater.currentVersion} · $platformTag',
                           style: TextStyle(
                             fontFamily: 'monospace',
                             fontSize: 10.0,
@@ -197,113 +230,206 @@ class _YoinUpdateCardState extends ConsumerState<YoinUpdateCard> {
                       ],
                     ),
                   ),
-                  TextButton(
-                    onPressed: _checking ? null : _check,
-                    child: _checking
-                        ? SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: spec.accent,
-                            ),
-                          )
-                        : Text(
-                            'CHECK',
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 11,
-                              fontWeight: FontWeight.w900,
-                              color: spec.accent,
-                            ),
-                          ),
+                  OutlinedButton(
+                    onPressed: (_checking || _applying) ? null : _check,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: spec.accent,
+                      side: BorderSide(
+                        color: spec.accent.withValues(alpha: 0.65),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(spec.controlRadius),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: Text(
+                      _checking ? 'Checking...' : 'Check',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
                 ],
               ),
+
+              if (_applying) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(
+                  value: _progress.clamp(0.0, 1.0),
+                  backgroundColor: Colors.white12,
+                  color: spec.accent,
+                  minHeight: 5,
+                ),
+              ],
+
               if (_statusMsg != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   _statusMsg!,
                   style: TextStyle(
-                    fontFamily: spec.fontFamily,
-                    fontSize: 11.5,
-                    color: info == null ? Colors.orangeAccent : spec.accent,
+                    fontFamily: 'monospace',
+                    fontSize: 10.5,
+                    color: _applying ? spec.accent : spec.textMuted,
                   ),
                 ),
               ],
+
               if (info != null && info.hasUpdate) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: spec.accent.withValues(alpha: 0.12),
+                    color: spec.accent.withValues(alpha: 0.10),
                     borderRadius: BorderRadius.circular(spec.controlRadius),
-                    border:
-                        Border.all(color: spec.accent.withValues(alpha: 0.42)),
+                    border: Border.all(
+                      color: spec.accent.withValues(alpha: 0.45),
+                    ),
                   ),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        'NEW VERSION: ${info.releaseTitle} (v${info.latestVersion})',
+                        'NEW RELEASE: ${info.releaseTitle}',
                         style: TextStyle(
                           fontFamily: 'monospace',
-                          fontSize: 10.5,
+                          fontSize: 11.0,
                           fontWeight: FontWeight.w900,
                           color: spec.accent,
                         ),
                       ),
                       if (info.notes.isNotEmpty) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         Text(
-                          info.notes.length > 220
-                              ? '${info.notes.substring(0, 220)}...'
-                              : info.notes,
+                          info.notes,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontFamily: spec.fontFamily,
                             fontSize: 11.0,
                             color: spec.textPrimary.withValues(alpha: 0.80),
                           ),
                         ),
                       ],
                       const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          ElevatedButton.icon(
-                            onPressed: () => _openDownload(
-                              info.downloadUrl ?? info.releaseUrl,
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor:
-                                  isMono ? Colors.white : spec.accent,
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                            ),
-                            icon: const Icon(Icons.download_rounded, size: 16),
-                            label: const Text(
-                              'Download Update',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          TextButton(
-                            onPressed: () => _openDownload(info.releaseUrl),
-                            child: Text(
-                              'Release Notes',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: spec.textMuted,
-                              ),
+                      if (isWin) ...[
+                        // Option 1: Fast Update-Only In-Place Patch
+                        FilledButton.icon(
+                          onPressed: _applying
+                              ? null
+                              : () {
+                                  final targetUrl = info.winUpdateZipUrl ??
+                                      info.winFullZipUrl ??
+                                      info.winSetupExeUrl;
+                                  if (targetUrl != null) {
+                                    _runWindowsAutoUpdate(
+                                      url: targetUrl,
+                                      isUpdateOnly: info.hasWinUpdateZip,
+                                    );
+                                  } else {
+                                    _openDownload(info.releaseUrl);
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: spec.accent,
+                            foregroundColor: Colors.black,
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(spec.controlRadius),
                             ),
                           ),
-                        ],
-                      ),
+                          icon: const Icon(Icons.bolt_rounded, size: 17),
+                          label: Text(
+                            info.hasWinUpdateZip
+                                ? 'Update Current Install Only${info.winUpdateZipSize != null ? ' (${YoinUpdateInfo.formatSize(info.winUpdateZipSize)})' : ''}'
+                                : 'Auto-Update Current Install',
+                            style: const TextStyle(
+                              fontSize: 12.0,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        // Option 2: Complete Full ZIP (Auto-Install or Browser Download)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _applying
+                                    ? null
+                                    : () {
+                                        final fullUrl = info.winFullZipUrl ??
+                                            info.winSetupExeUrl ??
+                                            info.releaseUrl;
+                                        if (info.hasWinFullZip ||
+                                            info.hasWinSetupExe) {
+                                          _runWindowsAutoUpdate(
+                                            url: fullUrl,
+                                            isUpdateOnly: false,
+                                          );
+                                        } else {
+                                          _openDownload(fullUrl);
+                                        }
+                                      },
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: spec.textPrimary,
+                                  side: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.25),
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                        spec.controlRadius),
+                                  ),
+                                ),
+                                icon: const Icon(
+                                    Icons.folder_zip_outlined,
+                                    size: 16),
+                                label: Text(
+                                  'Complete ZIP${info.winFullZipSize != null ? ' (${YoinUpdateInfo.formatSize(info.winFullZipSize)})' : ''}',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton(
+                              tooltip: 'Open GitHub Release in Browser',
+                              onPressed: _applying
+                                  ? null
+                                  : () => _openDownload(
+                                        info.winFullZipUrl ?? info.releaseUrl,
+                                      ),
+                              icon: Icon(
+                                Icons.open_in_new_rounded,
+                                size: 18,
+                                color: spec.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else
+                        FilledButton.icon(
+                          onPressed: () => _openDownload(
+                            info.androidApkUrl ?? info.releaseUrl,
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: spec.accent,
+                            foregroundColor: Colors.black,
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(spec.controlRadius),
+                            ),
+                          ),
+                          icon: const Icon(Icons.download_rounded, size: 17),
+                          label: Text(
+                            'Download APK v${info.latestVersion}${info.androidApkSize != null ? ' (${YoinUpdateInfo.formatSize(info.androidApkSize)})' : ''}',
+                            style: const TextStyle(
+                              fontSize: 12.0,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -323,8 +449,8 @@ class YoinEngineFooter extends StatelessWidget {
   Widget build(BuildContext context) {
     final isWin = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
     final label = isWin
-        ? 'YOIN 余韻 · WINDOWS STUDIO ENGINE v${YoinUpdater.currentVersion}'
-        : 'YOIN 余韻 · ANDROID FLAGSHIP ENGINE v${YoinUpdater.currentVersion}';
+        ? 'YOIN Σ╜ÖΘƒ╗ ┬╖ WINDOWS STUDIO ENGINE v${YoinUpdater.currentVersion}'
+        : 'YOIN Σ╜ÖΘƒ╗ ┬╖ ANDROID FLAGSHIP ENGINE v${YoinUpdater.currentVersion}';
 
     return Center(
       child: Text(

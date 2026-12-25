@@ -21,15 +21,16 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter build windows --release
-      - name: Sign, Package & Checksum Windows Release
+      - name: Package Complete ZIP, Update-Only ZIP & Installer
         shell: pwsh
         env:
           WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
           WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          if (-not $tag -or $tag -eq 'master' -or $tag -eq 'main') { $tag = 'v1.4.0' }
+          if (-not $tag -or $tag -eq 'master' -or $tag -eq 'main') { $tag = 'v1.5.0' }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $winOut = 'build\windows\x64\runner\Release'
 
           $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           $pfxPath = "$env:TEMP\yoin_sign.pfx"
@@ -37,10 +38,22 @@ jobs:
           if ($signtool -and $env:WINDOWS_PFX_BASE64 -and $env:WINDOWS_PFX_PASSWORD) {
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
             $canSign = $true
-            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 'build\windows\x64\runner\Release\yoin.exe'
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "$winOut\yoin.exe"
           }
 
-          Compress-Archive -Path 'build\windows\x64\runner\Release\*' -DestinationPath "dist\Yoin-$tag-windows-x64.zip" -Force
+          # Option 1: Complete standalone ZIP
+          Compress-Archive -Path "$winOut\*" -DestinationPath "dist\Yoin-$tag-windows-x64.zip" -Force
+
+          # Option 2: Lightweight Update-Only ZIP (app exe + data + non-FFmpeg/mpv DLLs)
+          $updStage = 'dist\_update_stage'
+          New-Item -ItemType Directory -Force -Path $updStage | Out-Null
+          Copy-Item "$winOut\yoin.exe" $updStage -Force
+          Copy-Item "$winOut\data" "$updStage\data" -Recurse -Force
+          Get-ChildItem "$winOut\*.dll" | Where-Object {
+            $_.Name -notmatch '^(avcodec|avdevice|avfilter|avformat|avutil|postproc|swresample|swscale|mpv|libmpv|flutter_windows|zlib)'
+          } | Copy-Item -Destination $updStage -Force
+          Compress-Archive -Path "$updStage\*" -DestinationPath "dist\Yoin-$tag-windows-update.zip" -Force
+          Remove-Item $updStage -Recurse -Force
 
           $iss = Get-ChildItem -Filter '*.iss' -Recurse | Select-Object -First 1
           if ($iss) {
@@ -78,7 +91,7 @@ jobs:
       - run: flutter build apk --release --target-platform android-arm64
       - name: Package ARM64 APK
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.4.0}"
+          TAG="${GITHUB_REF_NAME:-v1.5.0}"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/Yoin-${TAG}-arm64.apk"
           sha256sum "dist/Yoin-${TAG}-arm64.apk" > dist/SHA256SUMS-android.txt
@@ -105,8 +118,9 @@ jobs:
           {
             "version": "${TAG#v}",
             "tag": "${TAG}",
+            "windowsFullZip": "Yoin-${TAG}-windows-x64.zip",
+            "windowsUpdateZip": "Yoin-${TAG}-windows-update.zip",
             "windowsSetup": "Yoin-${TAG}-Setup-x64.exe",
-            "windowsZip": "Yoin-${TAG}-windows-x64.zip",
             "androidApk": "Yoin-${TAG}-arm64.apk",
             "checksums": "SHA256SUMS.txt"
           }

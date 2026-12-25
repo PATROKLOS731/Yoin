@@ -1,0 +1,3 @@
+﻿a00a3ee6228eb149d2c08b591aa67e6af14bdf34e2dc6328d22d0dfbbf0c73cd  Yoin-v1.5.0-arm64.apk
+cb1681cf75eee809c4aa74d3318895cb64f97aba7c12b2c74ddfbb6603ab0b90  Yoin-v1.5.0-windows-update.zip
+3dfd1ca65edb2fb7c72b508ac644d26c657da2a8a393ef424e8b60164becd952  Yoin-v1.5.0-windows-x64.zip
