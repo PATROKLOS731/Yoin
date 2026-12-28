@@ -15,8 +15,13 @@ class ThumbnailCache {
   static const _channel = MethodChannel('dev.yoin/media_thumb');
   static final ValueNotifier<int> cacheVersion = ValueNotifier<int>(0);
 
+  /// Path of the specific track whose artwork just updated (null = global refresh).
+  static String? lastUpdatedPath;
+
   static final Map<String, Uint8List?> _memCache = {};
   static final Map<String, Future<Uint8List?>> _inFlight = {};
+  static final Set<String> _noEmbeddedArtPaths = <String>{};
+  static final Set<String> _knownMissDiskPaths = <String>{};
   static final Queue<YoinTrack> _autoQueue = Queue<YoinTrack>();
   static final Set<String> _queuedPaths = {};
   static int _activeOnlineJobs = 0;
@@ -25,7 +30,7 @@ class ThumbnailCache {
 
   static Future<Directory> _getCacheDir() async {
     if (_cacheDir != null) return _cacheDir!;
-    final tmp = await getTemporaryDirectory();
+    final tmp = await getApplicationSupportDirectory();
     final dir = Directory(p.join(tmp.path, 'yoin_thumbs'));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     _cacheDir = dir;
@@ -43,6 +48,35 @@ class ThumbnailCache {
   static String _keyFor(String path, int maxSize) =>
       '${_hashPath(path)}_$maxSize';
 
+  static void _bumpVersion([String? trackPath]) {
+    lastUpdatedPath = trackPath;
+    cacheVersion.value++;
+  }
+
+  static void _markNoEmbedded(String path) {
+    if (_noEmbeddedArtPaths.length > 5000) {
+      _noEmbeddedArtPaths.clear();
+    }
+    _noEmbeddedArtPaths.add(path);
+  }
+
+  static void _markDiskMiss(String path) {
+    if (_knownMissDiskPaths.length > 5000) {
+      _knownMissDiskPaths.clear();
+    }
+    _knownMissDiskPaths.add(path);
+  }
+
+  /// Clears cached memory/negative markers for a single track so it re-loads cleanly.
+  static void invalidatePath(String trackPath) {
+    _noEmbeddedArtPaths.remove(trackPath);
+    _knownMissDiskPaths.remove(trackPath);
+    for (final sz in const [220, 240, 600]) {
+      _memCache.remove(_keyFor(trackPath, sz));
+    }
+    _bumpVersion(trackPath);
+  }
+
   static Future<Uint8List?> getThumbnail(
     YoinTrack track, {
     int maxSize = 240,
@@ -52,7 +86,11 @@ class ThumbnailCache {
     if (_memCache.containsKey(key)) {
       final hit = _memCache[key];
       if (hit != null) return Future.value(hit);
-      if (!autoFetchOnline || track.isVideo) return Future.value(null);
+      if (!autoFetchOnline ||
+          track.isVideo ||
+          _knownMissDiskPaths.contains(track.path)) {
+        return Future.value(null);
+      }
       if (!_queuedPaths.contains(track.path)) {
         unawaited(_enqueueAutoFetchIfNoMiss(track));
       }
@@ -67,13 +105,16 @@ class ThumbnailCache {
   }
 
   static Future<void> _enqueueAutoFetchIfNoMiss(YoinTrack track) async {
+    if (_knownMissDiskPaths.contains(track.path)) return;
     try {
       final dir = await _getCacheDir();
       final hash = _hashPath(track.path);
       final missFile = File(p.join(dir.path, '$hash.miss'));
-      if (!missFile.existsSync()) {
-        _enqueueAutoFetch(track);
+      if (missFile.existsSync()) {
+        _markDiskMiss(track.path);
+        return;
       }
+      _enqueueAutoFetch(track);
     } catch (_) {}
   }
 
@@ -94,6 +135,8 @@ class ThumbnailCache {
       if (onlineFile.existsSync()) {
         final bytes = await onlineFile.readAsBytes();
         if (bytes.isNotEmpty) {
+          _noEmbeddedArtPaths.remove(track.path);
+          _knownMissDiskPaths.remove(track.path);
           _storeOnlineEverywhere(track.path, bytes);
           return bytes;
         }
@@ -103,6 +146,7 @@ class ThumbnailCache {
       if (embeddedFile.existsSync()) {
         final bytes = await embeddedFile.readAsBytes();
         if (bytes.isNotEmpty) {
+          _noEmbeddedArtPaths.remove(track.path);
           _storeOnlineEverywhere(track.path, bytes);
           return bytes;
         }
@@ -117,11 +161,13 @@ class ThumbnailCache {
         }
       }
 
-      // 4. Remote art URL for Spotify/Discover streamed tracks
+      // 4. Remote art URL (if any)
       if (track.remoteArtUrl != null && track.remoteArtUrl!.isNotEmpty) {
         final downloaded = await _downloadUrl(track.remoteArtUrl!);
         if (downloaded != null) {
           await onlineFile.writeAsBytes(downloaded, flush: false);
+          _noEmbeddedArtPaths.remove(track.path);
+          _knownMissDiskPaths.remove(track.path);
           _storeOnlineEverywhere(track.path, downloaded);
           return downloaded;
         }
@@ -129,18 +175,29 @@ class ThumbnailCache {
 
       if (track.isStream) {
         _storeMem(key, null);
-        if (autoFetchOnline) _enqueueAutoFetch(track);
+        if (autoFetchOnline && !_knownMissDiskPaths.contains(track.path)) {
+          _enqueueAutoFetch(track);
+        }
+        return null;
+      }
+
+      // Fast-path negative guard: avoid re-parsing tracks already known to have no embedded cover
+      if (_noEmbeddedArtPaths.contains(track.path)) {
+        _storeMem(key, null);
+        if (autoFetchOnline &&
+            !track.isVideo &&
+            !_knownMissDiskPaths.contains(track.path)) {
+          unawaited(_enqueueAutoFetchIfNoMiss(track));
+        }
         return null;
       }
 
       Uint8List? bytes;
 
       if (!track.isVideo) {
-        // Primary: Pure-Dart binary extraction (MP3 APIC/PIC, M4A covr, FLAC PICTURE, OGG/Opus)
         bytes = await EmbeddedTagReader.readArtwork(track.path);
       }
 
-      // Fallback (and primary for videos): Android MediaMetadataRetriever channel
       if (bytes == null && Platform.isAndroid) {
         try {
           bytes = await _channel.invokeMethod<Uint8List>('extract', {
@@ -169,16 +226,20 @@ class ThumbnailCache {
         return bytes;
       }
 
+      _markNoEmbedded(track.path);
       _storeMem(key, null);
 
       if (autoFetchOnline && !track.isVideo) {
         final missFile = File(p.join(dir.path, '$hash.miss'));
-        if (!missFile.existsSync()) {
+        if (missFile.existsSync()) {
+          _markDiskMiss(track.path);
+        } else {
           _enqueueAutoFetch(track);
         }
       }
       return null;
     } catch (_) {
+      _markNoEmbedded(track.path);
       _storeMem(key, null);
       return null;
     }
@@ -231,19 +292,30 @@ class ThumbnailCache {
     final onlineFile = File(p.join(dir.path, '${hash}_online.jpg'));
     final missFile = File(p.join(dir.path, '$hash.miss'));
 
+    if (forceRetry) {
+      _knownMissDiskPaths.remove(track.path);
+      _noEmbeddedArtPaths.remove(track.path);
+    }
+
     if (!forceRetry && onlineFile.existsSync()) {
       final existing = await onlineFile.readAsBytes();
       _storeOnlineEverywhere(track.path, existing);
       return existing;
     }
-    if (!forceRetry && missFile.existsSync()) return null;
+    if (!forceRetry &&
+        (_knownMissDiskPaths.contains(track.path) || missFile.existsSync())) {
+      _markDiskMiss(track.path);
+      return null;
+    }
 
     if (track.remoteArtUrl != null && track.remoteArtUrl!.isNotEmpty) {
       final direct = await _downloadUrl(track.remoteArtUrl!);
       if (direct != null) {
         await onlineFile.writeAsBytes(direct, flush: true);
+        _noEmbeddedArtPaths.remove(track.path);
+        _knownMissDiskPaths.remove(track.path);
         _storeOnlineEverywhere(track.path, direct);
-        cacheVersion.value++;
+        _bumpVersion(track.path);
         return direct;
       }
     }
@@ -276,6 +348,7 @@ class ThumbnailCache {
       }
 
       if (artUrl == null) {
+        _markDiskMiss(track.path);
         try {
           await missFile.writeAsString('0');
         } catch (_) {}
@@ -290,9 +363,11 @@ class ThumbnailCache {
           missFile.deleteSync();
         } catch (_) {}
       }
+      _noEmbeddedArtPaths.remove(track.path);
+      _knownMissDiskPaths.remove(track.path);
       await onlineFile.writeAsBytes(bytes, flush: true);
       _storeOnlineEverywhere(track.path, bytes);
-      cacheVersion.value++;
+      _bumpVersion(track.path);
       return bytes;
     } catch (_) {
       return null;
@@ -356,23 +431,40 @@ class ThumbnailCache {
   }
 
   static void _storeMem(String key, Uint8List? bytes) {
-    if (_memCache.length > 260) {
+    if (_memCache.length > 320) {
       _memCache.remove(_memCache.keys.first);
     }
     _memCache[key] = bytes;
   }
+
+  static Future<void> saveCustomCoverBytes(
+    String trackPath,
+    Uint8List bytes,
+  ) async {
+    if (bytes.isEmpty) return;
+    final dir = await _getCacheDir();
+    final hash = _hashPath(trackPath);
+    final onlineFile = File(p.join(dir.path, '${hash}_online.jpg'));
+    final missFile = File(p.join(dir.path, '$hash.miss'));
+    if (missFile.existsSync()) {
+      try {
+        missFile.deleteSync();
+      } catch (_) {}
+    }
+    _noEmbeddedArtPaths.remove(trackPath);
+    _knownMissDiskPaths.remove(trackPath);
+    await onlineFile.writeAsBytes(bytes, flush: true);
+    _storeOnlineEverywhere(trackPath, bytes);
+    _bumpVersion(trackPath);
+  }
+
   static Future<Uint8List?> saveCustomCoverFromUrl(
     String trackPath,
     String imageUrl,
   ) async {
     final bytes = await _downloadUrl(imageUrl.trim());
     if (bytes == null) return null;
-    final dir = await _getCacheDir();
-    final hash = _hashPath(trackPath);
-    final onlineFile = File(p.join(dir.path, '${hash}_online.jpg'));
-    await onlineFile.writeAsBytes(bytes, flush: true);
-    _storeOnlineEverywhere(trackPath, bytes);
-    cacheVersion.value++;
+    await saveCustomCoverBytes(trackPath, bytes);
     return bytes;
   }
 }

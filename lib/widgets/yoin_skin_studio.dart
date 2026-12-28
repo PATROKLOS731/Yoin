@@ -975,6 +975,13 @@ BoxDecoration yoinSkinSurfaceDecoration({
   required Color accent,
   bool selected = false,
 }) {
+  if (visual.minimalMode) {
+    return BoxDecoration(
+      color: const Color(0xFF0F0F13),
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: const Color(0xFF1F1F26)),
+    );
+  }
   if (visual.isMonolith) {
     return BoxDecoration(
       color: selected ? Colors.white : Colors.black,
@@ -1165,7 +1172,7 @@ TextStyle yoinSkinTitleStyle({
   };
 }
 
-Color yoinSkinBaseBg(YoinVisualSettings visual) => switch (visual.skin) {
+Color yoinSkinBaseBg(YoinVisualSettings visual) => visual.minimalMode ? const Color(0xFF08080A) :  switch (visual.skin) {
       YoinSkin.hifi => YoinTheme.hifiBg,
       YoinSkin.editorial => YoinTheme.obsidian,
       YoinSkin.monolith => Colors.black,

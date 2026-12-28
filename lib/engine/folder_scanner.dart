@@ -72,7 +72,7 @@ class YoinTrack {
         e.startsWith('ALAC') ||
         e.startsWith('APE') ||
         e.startsWith('WV') ||
-        e.startsWith('DSF');
+        e.startsWith('DSF') || e.startsWith('DFF');
   }
 
   JsonMap toJson() => {
@@ -178,7 +178,7 @@ class YoinFolder {
 class FolderScanner {
   static const _audioExts = {
     '.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.opus', '.alac', '.wma',
-    '.wv', '.ape',
+    '.wv', '.ape', '.dsf', '.dff',
   };
   static const _videoExts = {
     '.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.3gp',

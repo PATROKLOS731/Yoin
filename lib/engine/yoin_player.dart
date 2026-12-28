@@ -1,3 +1,4 @@
+import 'yoin_auto_media_sync.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -22,6 +23,8 @@ import 'play_history_store.dart';
 import 'play_stats_store.dart';
 import 'session_store.dart';
 import 'audio_telemetry.dart';
+import 'replaygain_scanner.dart';
+import 'file_tag_writer.dart';
 import 'autoeq_engine.dart';
 import 'crash_diagnostics.dart';
 import 'library_search_index.dart';
@@ -67,7 +70,7 @@ class YoinPlayerState {
     this.sleepRemaining,
     this.isFavorite = false,
     this.smartRadioEnabled = false,
-    this.autoFetchOnlineMeta = false,
+    this.autoFetchOnlineMeta = true,
     this.isCurrentStreamCached = false,
     this.activeOverride,
     this.loopPointA,
@@ -235,6 +238,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
   // Single-Media deterministic transition guards (eliminates multi-track skips)
   int _playGeneration = 0;
   bool _openingTrack = false;
+
   bool _armedForCompletion = false;
   int _lastManualNavMs = 0;
   DateTime _navGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
@@ -265,6 +269,12 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     LibrarySearchIndex.instance.rebuild(tracks);
     _audioHandler?.setBrowseLibrary(tracks);
     unawaited(YoinDb.indexTracksFts(tracks));
+    YoinAutoMediaSync.instance.configure(
+      library: tracks,
+      getCurrentTrack: () => state.currentTrack,
+      getQueue: () => state.queue,
+      onCurrentEnriched: () => refreshCurrentMetadata(),
+    );
   }
 
   void _cancelPendingGaplessPreload() {
@@ -607,7 +617,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       final prefs = await SharedPreferences.getInstance();
       final cf = prefs.getInt('yoin_crossfade_sec') ?? 0;
       final radioOn = prefs.getBool('yoin_smart_radio_v1') ?? false;
-      final autoMeta = prefs.getBool('yoin_auto_fetch_meta_v1') ?? false;
+      final autoMeta = prefs.getBool('yoin_auto_fetch_meta_v2') ?? true;
       final lab = await SoundLabStore.load();
       state = state.copyWith(
         crossfadeSeconds: cf,
@@ -1047,6 +1057,100 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     );
   }
 
+  String? _activeLyricsFetchPath;
+  final Set<String> _prefetchedLyricsPaths = <String>{};
+
+  Future<void> cycleReplayGainMode() async {
+    final cur = state.soundLab.replayGainMode;
+    final next = switch (cur) {
+      'off' => 'track',
+      'track' => 'album',
+      _ => 'off',
+    };
+    await setReplayGainMode(next);
+  }
+
+  Future<ReplayGainScanResult?> scanCurrentTrackReplayGain() async {
+    final track = state.currentTrack;
+    if (track == null || track.isStream || track.isVideo) return null;
+    final targetPath = track.path;
+    final res = await ReplayGainScanner.scanTrack(
+      track,
+      writeToFile: true,
+      overwriteExisting: false,
+    );
+    if (res != null && state.currentTrack?.path == targetPath) {
+      state = state.copyWith(
+        audioTelemetry: state.audioTelemetry.copyWith(
+          trackGainDb: res.trackGainDb,
+        ),
+      );
+      if (state.soundLab.replayGainMode == 'off') {
+        await setReplayGainMode('track');
+      } else {
+        await _applyAudioDsp(force: true);
+      }
+    }
+    return res;
+  }
+
+  double? _readLocalReplayGainDb(YoinTrack track) {
+    if (track.isStream || track.isVideo) return null;
+    try {
+      final tags = FileTagWriter.readReplayGainTagsSync(track.playbackPath);
+      final raw = tags['REPLAYGAIN_TRACK_GAIN'];
+      if (raw == null || raw.isEmpty) return null;
+      final cleaned = raw.replaceAll(RegExp(r'[^0-9.+\-]'), '');
+      return double.tryParse(cleaned);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Silently pre-fetches & saves lyrics for the upcoming track in queue
+  /// so when the next song starts, its synced lyrics pop up in 0ms.
+  Future<void> _prefetchUpcomingTrackLyrics() async {
+    if (DapModeStore.cached.offlineOnly) return;
+    final nextIdx = state.currentIndex + 1;
+    if (nextIdx < 0 || nextIdx >= state.queue.length) return;
+    final nextTrack = state.queue[nextIdx];
+    if (nextTrack.isVideo || _prefetchedLyricsPaths.contains(nextTrack.path)) {
+      return;
+    }
+    _prefetchedLyricsPaths.add(nextTrack.path);
+    if (_prefetchedLyricsPaths.length > 120) {
+      _prefetchedLyricsPaths.clear();
+      _prefetchedLyricsPaths.add(nextTrack.path);
+    }
+    try {
+      final existing = await LyricsEngine.loadFromSidecar(nextTrack.path);
+      if (existing.isNotEmpty) return;
+      final liveTags = (!nextTrack.isStream && !nextTrack.isVideo)
+          ? EmbeddedTagReader.readSync(nextTrack.path)
+          : EmbeddedAudioTags.empty;
+      final artist = nextTrack.artistOverride ?? liveTags.bestArtist;
+      final title = (liveTags.title != null && liveTags.title!.isNotEmpty)
+          ? MediaNameCleaner.parse(liveTags.title!).title
+          : MediaNameCleaner.parse(
+              nextTrack.title,
+              knownArtist: nextTrack.artistOverride,
+            ).title;
+      final q = (artist != null && artist.isNotEmpty) ? '$artist - $title' : title;
+      final fetched = await LyricsEngine.fetchAndCacheBestLyrics(
+        mediaPath: nextTrack.path,
+        rawTitle: q,
+        forceRetry: false,
+      );
+      if (fetched.isNotEmpty && fetched.isSynced && !nextTrack.isStream) {
+        await LyricsEngine.saveCustomLrc(
+          mediaPath: nextTrack.path,
+          isStream: false,
+          lines: fetched.lines,
+        );
+      }
+    } catch (_) {}
+  }
+
   Future<void> setReplayGainMode(String mode) async {
     final safe =
         SoundLabConfig.replayGainModes.containsKey(mode) ? mode : 'off';
@@ -1102,18 +1206,18 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     final nextVal = !state.autoFetchOnlineMeta;
     state = state.copyWith(autoFetchOnlineMeta: nextVal);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('yoin_auto_fetch_meta_v1', nextVal);
+    await prefs.setBool('yoin_auto_fetch_meta_v2', nextVal);
   }
 
   YoinTrack? _findOfflineMatch(YoinTrack track) {
     if (!track.isStream || _knownLocalLibrary.isEmpty) return null;
     final targetTitle =
-        MediaNameCleaner.parse(track.title).title.toLowerCase().trim();
+        MediaNameCleaner.parse(track.title, knownArtist: track.artistOverride).title.toLowerCase().trim();
     if (targetTitle.length < 3) return null;
     for (final local in _knownLocalLibrary) {
       if (local.isStream || local.isVideo) continue;
       final localTitle =
-          MediaNameCleaner.parse(local.title).title.toLowerCase().trim();
+          MediaNameCleaner.parse(local.title, knownArtist: local.artistOverride).title.toLowerCase().trim();
       if (localTitle == targetTitle && File(local.path).existsSync()) {
         return local;
       }
@@ -1139,13 +1243,13 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         if (pool.isEmpty) return;
         pool.shuffle(_rng);
         final curArtist =
-            MediaNameCleaner.parse(track.title).artist?.toLowerCase();
+            MediaNameCleaner.parse(track.title, knownArtist: track.artistOverride).artist?.toLowerCase();
         pool.sort((a, b) {
           int score(YoinTrack t) {
             var s = 0;
             if (t.folderPath == track.folderPath) s += 2;
             if (curArtist != null &&
-                MediaNameCleaner.parse(t.title).artist?.toLowerCase() ==
+                MediaNameCleaner.parse(t.title, knownArtist: t.artistOverride).artist?.toLowerCase() ==
                     curArtist) {
               s += 3;
             }
@@ -1337,6 +1441,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
 
     final palette = await ColorExtractor.extractPalette(artBytes);
     final localLyrics = await LyricsEngine.loadFromSidecar(track.path);
+    final localRgDb = _readLocalReplayGainDb(track);
     if (_loadedTrackPath != track.path) return;
 
     state = state.copyWith(
@@ -1345,6 +1450,11 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       shaderColors: palette,
       lyrics: localLyrics.lines,
       lyricsSynced: localLyrics.isSynced,
+      isFetchingLyrics: false,
+      audioTelemetry: state.audioTelemetry.copyWith(
+        trackGainDb: localRgDb,
+        clearTrackGain: localRgDb == null,
+      ),
     );
 
     await _audioHandler?.updateMetadata(
@@ -1360,12 +1470,15 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     _syncHomeWidget(forceArt: true);
     _persistSession();
 
-    if (!DapModeStore.cached.offlineOnly && (state.autoFetchOnlineMeta || track.isStream)) {
-      if (artBytes == null && !track.isVideo) {
-        unawaited(fetchCoverOnline(forceRetry: false));
-      }
+    if (!DapModeStore.cached.offlineOnly && !track.isVideo) {
+      // Always auto-fetch & permanently save lyrics when missing so they pop up automatically
       if (localLyrics.isEmpty) {
         unawaited(fetchLyricsOnline(forceRetry: false));
+      } else {
+        unawaited(_prefetchUpcomingTrackLyrics());
+      }
+      if (artBytes == null && (state.autoFetchOnlineMeta || track.isStream)) {
+        unawaited(fetchCoverOnline(forceRetry: false));
       }
     }
   }
@@ -1418,24 +1531,43 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         }
       }
 
+      // Immediately clear previous track's art & lyrics so stale visuals never stick on switch
       state = state.copyWith(
         currentIndex: index,
         videoMode: track.isVideo ? state.videoMode : false,
         isResolvingStream: track.isStream && !cachedHit,
         isCurrentStreamCached: cachedHit,
+        clearArt: true,
+        clearOverride: true,
+        clearLoopA: true,
+        clearLoopB: true,
+        lyrics: const [],
+        lyricsSynced: true,
+        isFetchingLyrics: false,
+        isFetchingCover: false,
       );
 
+      // Load the new track's cover art & lyrics immediately while stream resolves
+      unawaited(_onTrackActivated(track));
 
+      Map<String, String> streamHeaders = const {};
       if (track.isStream && !cachedHit) {
         final resolved =
-            await SpotifyYouTubeBridge.resolveAudioStreamUrl(track);
+            await SpotifyYouTubeBridge.resolvePlayableStream(track);
         if (gen != _playGeneration) return;
         state = state.copyWith(isResolvingStream: false);
-        if (resolved == null) return;
-        playable = resolved;
+        if (resolved == null) {
+          try {
+            await player.stop();
+          } catch (_) {}
+          state = state.copyWith(isPlaying: false, isBuffering: false);
+          return;
+        }
+        playable = resolved.url;
+        streamHeaders = resolved.headers;
 
         unawaited(
-          StreamCache.cacheInBackground(track.path, resolved).then((saved) {
+          StreamCache.cacheInBackground(track.path, resolved.url).then((saved) {
             if (saved != null && state.currentTrack?.path == track.path) {
               state = state.copyWith(isCurrentStreamCached: true);
             }
@@ -1446,14 +1578,8 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       if (gen != _playGeneration) return;
 
       _stallWatchdog?.cancel();
-      final media = track.isStream && !cachedHit
-          ? Media(
-              playable,
-              httpHeaders: const {
-                'User-Agent':
-                    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
-              },
-            )
+      final media = track.isStream && !cachedHit && streamHeaders.isNotEmpty
+          ? Media(playable, httpHeaders: streamHeaders)
           : Media(playable);
 
       final wantVid = track.isVideo ? 'auto' : 'no';
@@ -1473,8 +1599,6 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         } catch (_) {}
       }
       if (gen != _playGeneration) return;
-
-      unawaited(_onTrackActivated(track));
       unawaited(_applyAudioDsp());
       if (autoPlay && startPosition == null) {
         _armStallWatchdog(gen, media);
@@ -1501,14 +1625,15 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
     }
   }
 
-  /// Auto-recovers if Android AudioTrack/Bluetooth or a SoundLab filter stalls mpv at 00:00.
+  /// Auto-recovers if Android AudioTrack/Bluetooth, SoundLab DSP, or a YT stream URL stalls mpv at 00:00.
   void _armStallWatchdog(int gen, Media media) {
     _stallWatchdog?.cancel();
-    _stallWatchdog = Timer(const Duration(milliseconds: 2200), () {
+    _stallWatchdog = Timer(const Duration(milliseconds: 2800), () {
       if (gen != _playGeneration || _openingTrack || !state.isPlaying) return;
       if (positionNotifier.value.inMilliseconds >= 150) return;
 
-      debugPrint('[YOIN] Stalled at 00:00 — clearing DSP filter & retrying open');
+      final curTrack = state.currentTrack;
+      debugPrint('[YOIN] Stalled at 00:00 — retrying open / refreshing stream URL');
       _lastAppliedAf = '';
       _lastAppliedRate = 1.0;
       _lastAppliedPitch = 1.0;
@@ -1517,7 +1642,21 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
           await (player.platform as dynamic).setProperty('af', '');
           await player.setPitch(1.0);
           await player.setRate(1.0);
-          await player.open(media, play: true);
+          var retryMedia = media;
+          if (curTrack != null && curTrack.isStream) {
+            SpotifyYouTubeBridge.invalidateUrlCache(curTrack.path);
+            final fresh = await SpotifyYouTubeBridge.resolvePlayableStream(
+              curTrack,
+              forceRefresh: true,
+            );
+            if (gen != _playGeneration) return;
+            if (fresh != null) {
+              retryMedia = fresh.headers.isNotEmpty
+                  ? Media(fresh.url, httpHeaders: fresh.headers)
+                  : Media(fresh.url);
+            }
+          }
+          await player.open(retryMedia, play: true);
         } catch (e) {
           debugPrint('[YOIN] Stall recovery error: $e');
         }
@@ -1639,8 +1778,10 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
 
   Future<void> fetchLyricsOnline({bool forceRetry = true}) async {
     final track = state.currentTrack;
-    if (track == null || state.isFetchingLyrics) return;
+    if (track == null) return;
     final targetPath = track.path;
+    if (_activeLyricsFetchPath == targetPath && !forceRetry) return;
+    _activeLyricsFetchPath = targetPath;
     state = state.copyWith(isFetchingLyrics: true);
     if (forceRetry) {
       await LyricsEngine.clearCachedLyrics(targetPath);
@@ -1656,7 +1797,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
         ((liveTags.title != null && liveTags.title!.isNotEmpty)
             ? MediaNameCleaner.parse(liveTags.title!).title
             : (effectiveArtist != null
-                ? MediaNameCleaner.parse(track.title).title
+                ? MediaNameCleaner.parse(track.title, knownArtist: track.artistOverride).title
                 : track.title));
     final queryName =
         (effectiveArtist != null && effectiveArtist.isNotEmpty)
@@ -1701,6 +1842,19 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       forceRetry: forceRetry,
     );
 
+    // Persist synced .lrc sidecar next to the local file so future plays load in 0ms offline
+    if (fetched.isNotEmpty && fetched.isSynced && !track.isStream && !track.isVideo) {
+      unawaited(
+        LyricsEngine.saveCustomLrc(
+          mediaPath: targetPath,
+          isStream: false,
+          lines: fetched.lines,
+        ),
+      );
+    }
+    if (_activeLyricsFetchPath == targetPath) {
+      _activeLyricsFetchPath = null;
+    }
     if (state.currentTrack?.path == targetPath) {
       state = state.copyWith(
         lyrics: fetched.isNotEmpty ? fetched.lines : state.lyrics,
@@ -1708,6 +1862,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
             fetched.isNotEmpty ? fetched.isSynced : state.lyricsSynced,
         isFetchingLyrics: false,
       );
+      unawaited(_prefetchUpcomingTrackLyrics());
     }
   }
 
@@ -1985,7 +2140,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       return;
     }
 
-    final parsed = MediaNameCleaner.parse(track.title);
+    final parsed = MediaNameCleaner.parse(track.title, knownArtist: track.artistOverride);
     final title = state.activeOverride?.customTitle ??
         (track.artistOverride != null ? track.title : parsed.title);
     final artist = state.activeOverride?.customArtist ??
@@ -2002,7 +2157,7 @@ class YoinPlayerNotifier extends Notifier<YoinPlayerState> {
       for (var offset = 0; offset < count; offset++) {
         final idx = (curIdx + offset) % queue.length;
         final qt = queue[idx];
-        final qp = MediaNameCleaner.parse(qt.title);
+        final qp = MediaNameCleaner.parse(qt.title, knownArtist: qt.artistOverride);
         final qTitle = qt.artistOverride != null ? qt.title : qp.title;
         final qArtist = qt.artistOverride ?? qp.artist ?? qt.extension;
         widgetQueue.add(YoinWidgetQueueEntry(

@@ -54,7 +54,7 @@ class YoinHardwareSpec {
     final c1 = shaderColors.isNotEmpty ? shaderColors.first : accent;
     final c2 = shaderColors.length > 1 ? shaderColors[1] : accent;
 
-    return switch (visual.skin) {
+    final base = switch (visual.skin) {
       YoinSkin.hifi => YoinHardwareSpec(
           skin: YoinSkin.hifi,
           surfaceTop: const Color(0xFF282D38),
@@ -227,6 +227,45 @@ class YoinHardwareSpec {
           stageLabel: 'ECLIPSE // NOIR_HUD',
         ),
     };
+    final customAcc = visual.minimalMode ? null : visual.customAccent;
+    final resolvedFont = visual.resolveFontFamily(base.fontFamily);
+    final resolvedTitleFont = visual.resolveFontFamily(base.titleFontFamily);
+    final forceSans = !visual.minimalMode &&
+        visual.fontOverride == YoinFontOverride.sans;
+
+    if (customAcc == null &&
+        resolvedFont == base.fontFamily &&
+        resolvedTitleFont == base.titleFontFamily &&
+        !forceSans) {
+      return base;
+    }
+
+    return YoinHardwareSpec(
+      skin: base.skin,
+      surfaceTop: base.surfaceTop,
+      surfaceBottom: base.surfaceBottom,
+      panelTint: base.panelTint,
+      borderColor: customAcc != null
+          ? customAcc.withValues(
+              alpha: base.skin == YoinSkin.monolith ? 0.55 : 0.42,
+            )
+          : base.borderColor,
+      accent: customAcc ?? base.accent,
+      secondary: customAcc != null
+          ? (Color.lerp(customAcc, Colors.white, 0.28) ?? customAcc)
+          : base.secondary,
+      textPrimary: base.textPrimary,
+      textMuted: base.textMuted,
+      radius: base.radius,
+      controlRadius: base.controlRadius,
+      borderWidth: base.borderWidth,
+      fontFamily: resolvedFont,
+      titleFontFamily: resolvedTitleFont,
+      showScrews: base.showScrews,
+      uppercaseHeaders: forceSans ? false : base.uppercaseHeaders,
+      stageLabel: base.stageLabel,
+    );
+
   }
 }
 

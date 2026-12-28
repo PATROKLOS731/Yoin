@@ -196,6 +196,16 @@ class MainActivity : AudioServiceActivity() {
         super.configureFlutterEngine(flutterEngine)
         registerNoisyReceiver()
 
+        // 2e. Android Native Folder Picker (ACTION_OPEN_DOCUMENT_TREE)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/folder_picker")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "pickFolder") {
+                    YoinFolderPicker.launch(this@MainActivity, result)
+                } else {
+                    result.notImplemented()
+                }
+            }
+
         // 1. Native Audio Focus & Bluetooth Disconnect Channel
         focusChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.yoin/audio_focus")
         focusChannel?.setMethodCallHandler { call, result ->
@@ -560,6 +570,11 @@ class MainActivity : AudioServiceActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (YoinFolderPicker.onActivityResult(requestCode, resultCode, data)) return
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {

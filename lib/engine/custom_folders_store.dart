@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class CustomFoldersStore {
   static const _prefKey = 'yoin_custom_folders_v1';
+  static const _pickerChannel = MethodChannel('dev.yoin/folder_picker');
   static final ValueNotifier<List<String>> foldersNotifier =
       ValueNotifier<List<String>>(const []);
   static bool _loaded = false;
@@ -54,6 +56,19 @@ class CustomFoldersStore {
   }
 
   static Future<String?> pickFolderNative() async {
+    if (kIsWeb) return null;
+
+    if (Platform.isAndroid) {
+      try {
+        final picked = await _pickerChannel.invokeMethod<String>('pickFolder');
+        final clean = picked?.trim() ?? '';
+        if (clean.isNotEmpty && Directory(clean).existsSync()) {
+          return clean;
+        }
+      } catch (_) {}
+      return null;
+    }
+
     if (!Platform.isWindows) return null;
     try {
       const script = r'''

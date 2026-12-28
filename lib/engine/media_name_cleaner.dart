@@ -32,20 +32,40 @@ class MediaNameCleaner {
   static final _spacesRe = RegExp(r'\s+');
   static final _artistSepRe = RegExp(r'\s+[-\u2013\u2014]\s+');
   static final _edgeDashRe = RegExp(r'^[-\u2013\u2014\s]+|[-\u2013\u2014\s]+$');
+  static final _normRe = RegExp(r'[^a-z0-9\u0900-\u097F\u0600-\u06FF]+');
 
   static final _cache = <String, ParsedTrackName>{};
   static const _cacheLimit = 4000;
 
-  static ParsedTrackName parse(String rawFilename) {
-    final hit = _cache[rawFilename];
+  static String _norm(String s) =>
+      s.toLowerCase().replaceAll(_normRe, ' ').replaceAll(_spacesRe, ' ').trim();
+
+  static bool _matchesKnownArtist(String candidate, String knownArtist) {
+    final c = _norm(candidate);
+    final k = _norm(knownArtist);
+    if (c.isEmpty || k.isEmpty) return false;
+    if (c == k || k.contains(c) || c.contains(k)) return true;
+    final cWords = c.split(' ').where((w) => w.length >= 2).toSet();
+    final kWords = k.split(' ').where((w) => w.length >= 2).toSet();
+    if (cWords.isEmpty || kWords.isEmpty) return false;
+    final overlap = cWords.intersection(kWords).length;
+    return overlap >= cWords.length || (overlap / cWords.length) >= 0.7;
+  }
+
+  static ParsedTrackName parse(String rawFilename, {String? knownArtist}) {
+    final cleanKnown = knownArtist?.trim();
+    final cacheKey = (cleanKnown != null && cleanKnown.isNotEmpty)
+        ? '$rawFilename||$cleanKnown'
+        : rawFilename;
+    final hit = _cache[cacheKey];
     if (hit != null) return hit;
-    final result = _parse(rawFilename);
+    final result = _parse(rawFilename, knownArtist: cleanKnown);
     if (_cache.length >= _cacheLimit) _cache.clear();
-    _cache[rawFilename] = result;
+    _cache[cacheKey] = result;
     return result;
   }
 
-  static ParsedTrackName _parse(String rawFilename) {
+  static ParsedTrackName _parse(String rawFilename, {String? knownArtist}) {
     var clean = rawFilename
         .replaceAll(_leadingTrackNumberRe, '')
         .replaceAll(_bracketsRe, ' ')
@@ -57,7 +77,8 @@ class MediaNameCleaner {
 
     if (clean.isEmpty) clean = rawFilename.trim();
 
-    String? artist;
+    final hasKnownArtist = knownArtist != null && knownArtist.isNotEmpty;
+    String? artist = hasKnownArtist ? knownArtist : null;
     var title = clean;
 
     final sep = _artistSepRe.firstMatch(clean);
@@ -65,8 +86,20 @@ class MediaNameCleaner {
       final left = clean.substring(0, sep.start).trim();
       final right = clean.substring(sep.end).trim();
       if (left.isNotEmpty && right.isNotEmpty) {
-        artist = left;
-        title = right;
+        if (hasKnownArtist) {
+          // Only strip the left/right segment if it duplicates the known artist tag.
+          // Otherwise preserve the full hyphenated title (e.g. "Shiv Ki Chetavani - Ravan Ko").
+          if (_matchesKnownArtist(left, knownArtist)) {
+            title = right;
+          } else if (_matchesKnownArtist(right, knownArtist)) {
+            title = left;
+          } else {
+            title = clean;
+          }
+        } else {
+          artist = left;
+          title = right;
+        }
       }
     }
 

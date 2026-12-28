@@ -94,6 +94,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
   bool _userDragging = false;
   Timer? _resumeAutoScrollTimer;
 
+  bool _splitView = true; // Desktop: Apple-Music Split Cinema vs Centered Focus
   bool _autoGlidePlain = true;
   bool _showOffsetBar = false;
   bool _translationOn = false;
@@ -101,7 +102,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
   String _targetLang = 'en';
   String? _translatedCacheKey;
   List<String> _translatedLines = const [];
-  int _sizeStep = 1; // 0 = Compact, 1 = Cinema, 2 = Giant
+  int _sizeStep = 1; // 0 = S, 1 = M, 2 = L
 
   static const _langs = [
     ('en', 'EN'),
@@ -136,7 +137,9 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
     final totMs = totalDur.inMilliseconds;
     if (totMs <= 0 || rawPos.inMilliseconds < 80) return -1;
     final frac = (rawPos.inMilliseconds / totMs).clamp(0.0, 0.999);
-    return (frac * widget.lines.length).floor().clamp(0, widget.lines.length - 1);
+    return (frac * widget.lines.length)
+        .floor()
+        .clamp(0, widget.lines.length - 1);
   }
 
   void _onPositionTick() {
@@ -222,8 +225,8 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
     if (ctx == null) return;
     Scrollable.ensureVisible(
       ctx,
-      alignment: 0.38,
-      duration: instant ? Duration.zero : const Duration(milliseconds: 420),
+      alignment: 0.34,
+      duration: instant ? Duration.zero : const Duration(milliseconds: 460),
       curve: Curves.easeOutCubic,
     );
   }
@@ -233,7 +236,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
       setState(() => _userDragging = true);
     }
     _resumeAutoScrollTimer?.cancel();
-    _resumeAutoScrollTimer = Timer(const Duration(milliseconds: 3600), () {
+    _resumeAutoScrollTimer = Timer(const Duration(milliseconds: 3400), () {
       if (!mounted) return;
       setState(() => _userDragging = false);
       if (_lastActive >= 0) _scrollToLine(_lastActive);
@@ -550,21 +553,36 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
   }
 
   double get _activeFontSize {
-    final base = widget.isDesktop ? 34.0 : 26.0;
+    final base = widget.isDesktop ? (_splitView ? 32.0 : 34.0) : 25.0;
     return switch (_sizeStep) {
-      0 => base - 6.0,
-      2 => base + 8.0,
+      0 => base - 5.0,
+      2 => base + 6.0,
       _ => base,
     };
   }
 
   double get _inactiveFontSize {
-    final base = widget.isDesktop ? 25.0 : 20.0;
+    final base = widget.isDesktop ? (_splitView ? 23.0 : 24.0) : 19.0;
     return switch (_sizeStep) {
-      0 => base - 4.0,
-      2 => base + 6.0,
+      0 => base - 3.5,
+      2 => base + 4.5,
       _ => base,
     };
+  }
+
+  List<Shadow> _crispShadows(Color accent, double intensity) {
+    return [
+      const Shadow(
+        color: Color(0x8A000000),
+        blurRadius: 10,
+        offset: Offset(0, 2),
+      ),
+      if (intensity > 0.05)
+        Shadow(
+          color: accent.withValues(alpha: 0.22 * intensity),
+          blurRadius: 12,
+        ),
+    ];
   }
 
   Widget _buildActiveText(
@@ -572,9 +590,9 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
     LyricLine line,
     Duration effPos,
     YoinHardwareSpec spec,
+    TextAlign align,
   ) {
     final fontSize = _activeFontSize;
-    final align = widget.isDesktop ? TextAlign.center : TextAlign.left;
     final accent = spec.accent;
 
     if (!widget.isSynced) {
@@ -584,13 +602,11 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
         style: TextStyle(
           fontFamily: spec.titleFontFamily,
           fontSize: fontSize,
-          height: 1.32,
-          fontWeight: FontWeight.w900,
-          letterSpacing: -0.4,
+          height: 1.26,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.35,
           color: Colors.white,
-          shadows: [
-            Shadow(color: accent.withValues(alpha: 0.55), blurRadius: 22),
-          ],
+          shadows: _crispShadows(accent, 0.7),
         ),
       );
     }
@@ -602,24 +618,19 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
           style: TextStyle(
             fontFamily: spec.titleFontFamily,
             fontSize: fontSize,
-            height: 1.30,
-            fontWeight: FontWeight.w900,
-            letterSpacing: -0.45,
+            height: 1.25,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.35,
           ),
           children: line.words.map((w) {
             final sung = effPos >= w.start;
             return TextSpan(
               text: w.text,
               style: TextStyle(
-                color: sung ? Colors.white : Colors.white.withValues(alpha: 0.34),
-                shadows: sung
-                    ? [
-                        Shadow(
-                          color: accent.withValues(alpha: 0.65),
-                          blurRadius: 22,
-                        ),
-                      ]
-                    : null,
+                color: sung
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.36),
+                shadows: sung ? _crispShadows(accent, 1.0) : null,
               ),
             );
           }).toList(),
@@ -636,13 +647,11 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
         style: TextStyle(
           fontFamily: spec.titleFontFamily,
           fontSize: fontSize,
-          height: 1.30,
-          fontWeight: FontWeight.w900,
-          letterSpacing: -0.45,
+          height: 1.25,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.35,
           color: Colors.white,
-          shadows: [
-            Shadow(color: accent.withValues(alpha: 0.62), blurRadius: 22),
-          ],
+          shadows: _crispShadows(accent, 0.9),
         ),
       );
     }
@@ -676,14 +685,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
           text: i == words.length - 1 ? w : '$w ',
           style: TextStyle(
             color: wordColor,
-            shadows: wordFill > 0.32
-                ? [
-                    Shadow(
-                      color: accent.withValues(alpha: 0.60 * wordFill),
-                      blurRadius: 22,
-                    ),
-                  ]
-                : null,
+            shadows: wordFill > 0.35 ? _crispShadows(accent, wordFill) : null,
           ),
         ),
       );
@@ -695,9 +697,9 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
         style: TextStyle(
           fontFamily: spec.titleFontFamily,
           fontSize: fontSize,
-          height: 1.30,
-          fontWeight: FontWeight.w900,
-          letterSpacing: -0.45,
+          height: 1.25,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.35,
         ),
         children: spans,
       ),
@@ -721,13 +723,15 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? (isMono ? Colors.white : spec.accent.withValues(alpha: 0.22))
-                : Colors.white.withValues(alpha: 0.07),
+                ? (isMono
+                    ? Colors.white
+                    : spec.accent.withValues(alpha: 0.20))
+                : Colors.white.withValues(alpha: 0.06),
             borderRadius: BorderRadius.circular(spec.controlRadius),
             border: Border.all(
               color: active
-                  ? spec.accent.withValues(alpha: 0.78)
-                  : Colors.white.withValues(alpha: 0.14),
+                  ? spec.accent.withValues(alpha: 0.72)
+                  : Colors.white.withValues(alpha: 0.12),
             ),
           ),
           child: Row(
@@ -745,9 +749,9 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                 label,
                 style: TextStyle(
                   fontFamily: 'monospace',
-                  fontSize: 10.0,
+                  fontSize: 9.8,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+                  letterSpacing: 0.7,
                   color: active
                       ? (isMono ? Colors.black : spec.textPrimary)
                       : spec.textPrimary.withValues(alpha: 0.85),
@@ -760,7 +764,129 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
     );
   }
 
-  Widget _buildLyricsBody(YoinHardwareSpec spec) {
+  Widget _buildSplitArtColumn(YoinHardwareSpec spec) {
+    final isMono = spec.skin == YoinSkin.monolith;
+    final artR = spec.skin == YoinSkin.warm ? 999.0 : (isMono ? 0.0 : 16.0);
+    return LayoutBuilder(
+      builder: (_, box) {
+        final dim = (box.maxWidth * 0.74).clamp(200.0, 310.0);
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: dim,
+                  height: dim,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(artR),
+                    border: Border.all(
+                      color: isMono
+                          ? Colors.white.withValues(alpha: 0.28)
+                          : Colors.white.withValues(alpha: 0.16),
+                      width: 1.0,
+                    ),
+                    boxShadow: [
+                      if (!isMono)
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          blurRadius: 34,
+                          offset: const Offset(0, 18),
+                        ),
+                      if (!isMono && widget.isPlaying)
+                        BoxShadow(
+                          color: spec.accent.withValues(alpha: 0.22),
+                          blurRadius: 42,
+                          spreadRadius: -4,
+                        ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: widget.artBytes != null
+                      ? Image.memory(
+                          widget.artBytes!,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                        )
+                      : TrackThumbnail(
+                          track: widget.track,
+                          size: dim,
+                          radius: artR,
+                        ),
+                ),
+                const SizedBox(height: 22),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: dim + 30),
+                  child: Column(
+                    children: [
+                      Text(
+                        spec.uppercaseHeaders
+                            ? widget.title.toUpperCase()
+                            : widget.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: spec.titleFontFamily,
+                          fontSize: 20,
+                          height: 1.2,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.3,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: spec.fontFamily,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withValues(alpha: 0.62),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(isMono ? 0 : 99),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.12),
+                          ),
+                        ),
+                        child: Text(
+                          widget.isSynced
+                              ? 'SYNCED LYRICS · ${widget.track.extension.toUpperCase()}'
+                              : 'PLAIN LYRICS · ${widget.track.extension.toUpperCase()}',
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 9.2,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.0,
+                            color: spec.accent.withValues(alpha: 0.88),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLyricsBody(YoinHardwareSpec spec, {required bool leftAligned}) {
     if (widget.isFetching && widget.lines.isEmpty) {
       return Center(
         child: Column(
@@ -788,14 +914,14 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
           children: [
             Icon(
               Icons.lyrics_outlined,
-              size: 54,
-              color: Colors.white.withValues(alpha: 0.35),
+              size: 48,
+              color: Colors.white.withValues(alpha: 0.30),
             ),
             const SizedBox(height: 14),
             const Text(
               'No lyrics found for this track',
               style: TextStyle(
-                fontSize: 18,
+                fontSize: 17,
                 fontWeight: FontWeight.w800,
                 color: Colors.white,
               ),
@@ -815,7 +941,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                 OutlinedButton.icon(
                   onPressed: widget.onRetryFetch,
                   icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('Auto-Fetch'),
+                  label: const Text('Retry Fetch'),
                 ),
               ],
             ),
@@ -824,18 +950,18 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
       );
     }
 
-    final align = widget.isDesktop ? TextAlign.center : TextAlign.left;
+    final align = leftAligned ? TextAlign.left : TextAlign.center;
     final crossAlign =
-        widget.isDesktop ? CrossAxisAlignment.center : CrossAxisAlignment.start;
+        leftAligned ? CrossAxisAlignment.start : CrossAxisAlignment.center;
 
     return LayoutBuilder(
       builder: (_, box) {
-        final vPad = (box.maxHeight * 0.34).clamp(64.0, 220.0);
+        final vPad = (box.maxHeight * 0.32).clamp(64.0, 210.0);
         return ShaderMask(
           shaderCallback: (bounds) => const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            stops: [0.0, 0.13, 0.85, 1.0],
+            stops: [0.0, 0.14, 0.84, 1.0],
             colors: [
               Colors.transparent,
               Colors.white,
@@ -856,19 +982,24 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                 builder: (_, rawPos, _) {
                   final effPos = _effectivePosition(rawPos);
                   final activeIdx = _computeActiveIndex(rawPos, totalDur);
-                  final useBlur =
-                      !_userDragging && activeIdx >= 0 && spec.skin != YoinSkin.monolith;
+                  final useBlur = !_userDragging &&
+                      activeIdx >= 0 &&
+                      spec.skin != YoinSkin.monolith;
 
-                  return Center(
+                  return Align(
+                    alignment:
+                        leftAligned ? Alignment.centerLeft : Alignment.center,
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxWidth: widget.isDesktop ? 920 : 620,
+                        maxWidth: leftAligned ? 720 : 760,
                       ),
                       child: SingleChildScrollView(
                         controller: _scrollCtrl,
                         physics: const BouncingScrollPhysics(),
                         padding: EdgeInsets.symmetric(
-                          horizontal: widget.isDesktop ? 40 : 22,
+                          horizontal: widget.isDesktop
+                              ? (leftAligned ? 28 : 40)
+                              : 22,
                           vertical: vPad,
                         ),
                         child: Column(
@@ -876,9 +1007,8 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                           children: List.generate(widget.lines.length, (i) {
                             final line = widget.lines[i];
                             final isActive = i == activeIdx;
-                            final dist = activeIdx >= 0
-                                ? (i - activeIdx).abs()
-                                : 0;
+                            final dist =
+                                activeIdx >= 0 ? (i - activeIdx).abs() : 0;
                             final isPast = activeIdx >= 0 && i < activeIdx;
                             final hasTrans = _translationOn &&
                                 i < _translatedLines.length &&
@@ -886,35 +1016,38 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
 
                             final double opacity;
                             if (activeIdx < 0) {
-                              opacity = 0.88;
+                              opacity = 0.86;
                             } else if (isActive) {
                               opacity = 1.0;
                             } else if (_userDragging) {
                               opacity = 0.72;
                             } else if (dist == 1) {
-                              opacity = isPast ? 0.42 : 0.54;
+                              opacity = isPast ? 0.36 : 0.48;
+                            } else if (dist == 2) {
+                              opacity = isPast ? 0.22 : 0.30;
                             } else {
-                              opacity = isPast ? 0.24 : 0.34;
+                              opacity = isPast ? 0.14 : 0.18;
                             }
 
                             final blurSigma = (useBlur && !isActive && dist >= 2)
-                                ? (dist >= 4 ? 1.8 : 1.0)
+                                ? (dist >= 4 ? 1.6 : 0.85)
                                 : 0.0;
 
-                            Widget lineWidget = Column(
+                            Widget textCol = Column(
                               crossAxisAlignment: crossAlign,
                               children: [
                                 isActive
-                                    ? _buildActiveText(i, line, effPos, spec)
+                                    ? _buildActiveText(
+                                        i, line, effPos, spec, align)
                                     : Text(
                                         line.text,
                                         textAlign: align,
                                         style: TextStyle(
                                           fontFamily: spec.titleFontFamily,
                                           fontSize: _inactiveFontSize,
-                                          height: 1.38,
+                                          height: 1.34,
                                           fontWeight: FontWeight.w700,
-                                          letterSpacing: -0.25,
+                                          letterSpacing: -0.2,
                                           color: Colors.white
                                               .withValues(alpha: opacity),
                                         ),
@@ -926,13 +1059,13 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                                     textAlign: align,
                                     style: TextStyle(
                                       fontFamily: spec.fontFamily,
-                                      fontSize: isActive ? 16.0 : 13.5,
+                                      fontSize: isActive ? 15.5 : 13.0,
                                       height: 1.30,
                                       fontWeight: isActive
                                           ? FontWeight.w700
                                           : FontWeight.w500,
                                       color: spec.accent.withValues(
-                                        alpha: isActive ? 0.90 : opacity * 0.8,
+                                        alpha: isActive ? 0.90 : opacity * 0.85,
                                       ),
                                     ),
                                   ),
@@ -941,14 +1074,42 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                             );
 
                             if (blurSigma > 0) {
-                              lineWidget = ImageFiltered(
+                              textCol = ImageFiltered(
                                 imageFilter: ImageFilter.blur(
                                   sigmaX: blurSigma,
                                   sigmaY: blurSigma,
                                 ),
-                                child: lineWidget,
+                                child: textCol,
                               );
                             }
+
+                            // Subtle active indicator bar in left-aligned mode
+                            final Widget rowContent = leftAligned
+                                ? IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        AnimatedContainer(
+                                          duration:
+                                              const Duration(milliseconds: 260),
+                                          width: isActive ? 3.0 : 0.0,
+                                          margin: EdgeInsets.only(
+                                            right: isActive ? 14.0 : 0.0,
+                                            top: 4,
+                                            bottom: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: spec.accent,
+                                            borderRadius:
+                                                BorderRadius.circular(99),
+                                          ),
+                                        ),
+                                        Expanded(child: textCol),
+                                      ],
+                                    ),
+                                  )
+                                : textCol;
 
                             return KeyedSubtree(
                               key: i < _lineKeys.length ? _lineKeys[i] : null,
@@ -965,8 +1126,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                                           widget.offsetMs;
                                       widget.onSeek(
                                         Duration(
-                                          milliseconds:
-                                              seekMs < 0 ? 0 : seekMs,
+                                          milliseconds: seekMs < 0 ? 0 : seekMs,
                                         ),
                                       );
                                       setState(() {
@@ -978,17 +1138,18 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                                   },
                                   onLongPress: () => _openQuoteCard(i),
                                   child: AnimatedScale(
-                                    scale: isActive ? 1.03 : 0.96,
-                                    duration: const Duration(milliseconds: 280),
+                                    scale: isActive ? 1.0 : 0.95,
+                                    duration:
+                                        const Duration(milliseconds: 280),
                                     curve: Curves.easeOutCubic,
-                                    alignment: widget.isDesktop
-                                        ? Alignment.center
-                                        : Alignment.centerLeft,
+                                    alignment: leftAligned
+                                        ? Alignment.centerLeft
+                                        : Alignment.center,
                                     child: Padding(
                                       padding: EdgeInsets.symmetric(
-                                        vertical: isActive ? 16 : 11,
+                                        vertical: isActive ? 15 : 10,
                                       ),
-                                      child: lineWidget,
+                                      child: rowContent,
                                     ),
                                   ),
                                 ),
@@ -1017,6 +1178,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
     );
     final isMono = spec.skin == YoinSkin.monolith;
     final artR = spec.skin == YoinSkin.warm ? 999.0 : spec.controlRadius;
+    final useSplit = widget.isDesktop && _splitView;
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -1028,34 +1190,61 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Deep readability scrim over album-art backdrop
-            IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: isMono
-                        ? const [Colors.black, Colors.black]
-                        : [
-                            const Color(0xCC06070B),
-                            const Color(0xA6050609),
-                            const Color(0xDC050609),
-                          ],
+            // 1. Clean Cinema Backdrop (heavily blurred cover art + deep veil, hides busy stripes)
+            if (isMono)
+              const ColoredBox(color: Colors.black)
+            else ...[
+              const ColoredBox(color: Color(0xFF07080E)),
+              if (widget.artBytes != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Opacity(
+                      opacity: 0.42,
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 52, sigmaY: 52),
+                        child: Transform.scale(
+                          scale: 1.18,
+                          child: Image.memory(
+                            widget.artBytes!,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: useSplit
+                            ? const Alignment(-0.45, -0.1)
+                            : Alignment.center,
+                        radius: 1.15,
+                        colors: [
+                          spec.accent.withValues(alpha: 0.14),
+                          const Color(0xC806070C),
+                          const Color(0xEE05060A),
+                        ],
+                        stops: const [0.0, 0.55, 1.0],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
 
             SafeArea(
               child: Column(
                 children: [
-                  // 1. MINIMAL IMMERSIVE TOP BAR
+                  // 2. MINIMAL IMMERSIVE TOP BAR
                   Padding(
                     padding: EdgeInsets.fromLTRB(
+                      widget.isDesktop ? 16 : 12,
+                      widget.isDesktop ? 10 : 6,
                       widget.isDesktop ? 14 : 12,
-                      widget.isDesktop ? 8 : 6,
-                      widget.isDesktop ? 12 : 12,
                       6,
                     ),
                     child: Row(
@@ -1068,60 +1257,65 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                           onTap: widget.onExit,
                         ),
                         const SizedBox(width: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(artR),
-                          child: SizedBox(
-                            width: 34,
-                            height: 34,
-                            child: widget.artBytes != null
-                                ? Image.memory(
-                                    widget.artBytes!,
-                                    fit: BoxFit.cover,
-                                    gaplessPlayback: true,
-                                  )
-                                : TrackThumbnail(
-                                    track: widget.track,
-                                    size: 34,
-                                    radius: artR,
-                                  ),
+                        if (!useSplit) ...[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(artR),
+                            child: SizedBox(
+                              width: 32,
+                              height: 32,
+                              child: widget.artBytes != null
+                                  ? Image.memory(
+                                      widget.artBytes!,
+                                      fit: BoxFit.cover,
+                                      gaplessPlayback: true,
+                                    )
+                                  : TrackThumbnail(
+                                      track: widget.track,
+                                      size: 32,
+                                      radius: artR,
+                                    ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
+                          const SizedBox(width: 10),
+                        ],
                         Expanded(
                           child: widget.isDesktop
                               ? GestureDetector(
                                   behavior: HitTestBehavior.translucent,
                                   onPanStart: (_) =>
                                       YoinWindowController.instance.startDrag(),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        spec.uppercaseHeaders
-                                            ? widget.title.toUpperCase()
-                                            : widget.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontFamily: spec.titleFontFamily,
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w900,
-                                          color: spec.textPrimary,
+                                  child: useSplit
+                                      ? const SizedBox(height: 28)
+                                      : Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              spec.uppercaseHeaders
+                                                  ? widget.title.toUpperCase()
+                                                  : widget.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontFamily:
+                                                    spec.titleFontFamily,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w900,
+                                                color: spec.textPrimary,
+                                              ),
+                                            ),
+                                            Text(
+                                              widget.subtitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontFamily: spec.fontFamily,
+                                                fontSize: 11.0,
+                                                color: spec.textMuted,
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
-                                      Text(
-                                        widget.subtitle,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontFamily: spec.fontFamily,
-                                          fontSize: 11.0,
-                                          color: spec.textMuted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
                                 )
                               : Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1152,6 +1346,17 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                         ),
                         const SizedBox(width: 8),
                         if (widget.isDesktop) ...[
+                          _buildPill(
+                            icon: _splitView
+                                ? Icons.vertical_split_rounded
+                                : Icons.format_align_center_rounded,
+                            label: _splitView ? 'SPLIT' : 'CENTER',
+                            spec: spec,
+                            active: _splitView,
+                            onTap: () =>
+                                setState(() => _splitView = !_splitView),
+                          ),
+                          const SizedBox(width: 6),
                           if (widget.onPickCandidate != null) ...[
                             _buildPill(
                               icon: Icons.search_rounded,
@@ -1339,29 +1544,60 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                       ),
                     ),
 
-                  // 2. FULL-STAGE IMMERSIVE LYRICS
-                  Expanded(child: _buildLyricsBody(spec)),
+                  // 3. MAIN CINEMA LYRICS STAGE (Split on Desktop / Left-Aligned on Mobile)
+                  Expanded(
+                    child: useSplit
+                        ? Center(
+                            child: ConstrainedBox(
+                              constraints:
+                                  const BoxConstraints(maxWidth: 1320),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    flex: 4,
+                                    child: _buildSplitArtColumn(spec),
+                                  ),
+                                  Expanded(
+                                    flex: 6,
+                                    child: _buildLyricsBody(
+                                      spec,
+                                      leftAligned: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : _buildLyricsBody(
+                            spec,
+                            leftAligned: !widget.isDesktop,
+                          ),
+                  ),
 
-                  // 3. SLIM FLOATING TRANSPORT DECK
+                  // 4. SLEEK FROSTED TRANSPORT CAPSULE
                   Padding(
                     padding: EdgeInsets.fromLTRB(
                       widget.isDesktop ? 24 : 14,
-                      2,
+                      4,
                       widget.isDesktop ? 24 : 14,
-                      widget.isDesktop ? 14 : 10,
+                      widget.isDesktop ? 16 : 10,
                     ),
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 820),
+                        constraints: const BoxConstraints(maxWidth: 740),
                         child: Container(
-                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                          padding: const EdgeInsets.fromLTRB(18, 10, 18, 10),
                           decoration: BoxDecoration(
                             color: isMono
                                 ? Colors.black
-                                : Colors.black.withValues(alpha: 0.44),
-                            borderRadius: BorderRadius.circular(spec.radius),
+                                : const Color(0x990A0C14),
+                            borderRadius: BorderRadius.circular(
+                              isMono ? 0 : 18,
+                            ),
                             border: Border.all(
-                              color: spec.borderColor.withValues(alpha: 0.42),
+                              color: Colors.white.withValues(
+                                alpha: isMono ? 0.28 : 0.12,
+                              ),
                             ),
                           ),
                           child: Column(
@@ -1375,7 +1611,7 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                                 skin: spec.skin,
                                 seed: widget.track.path,
                                 onSeek: widget.onSeek,
-                                height: 22,
+                                height: 20,
                               ),
                               const SizedBox(height: 8),
                               Row(
@@ -1395,29 +1631,29 @@ class _YoinImmersiveLyricsStageState extends State<YoinImmersiveLyricsStage> {
                                   YoinMechanicalButton(
                                     icon: Icons.skip_previous_rounded,
                                     spec: spec,
-                                    size: 38,
-                                    iconSize: 22,
+                                    size: 36,
+                                    iconSize: 21,
                                     tooltip: 'Previous',
                                     onTap: widget.onPrev,
                                   ),
-                                  const SizedBox(width: 12),
+                                  const SizedBox(width: 14),
                                   YoinMechanicalButton(
                                     icon: widget.isPlaying
                                         ? Icons.pause_rounded
                                         : Icons.play_arrow_rounded,
                                     primary: true,
                                     spec: spec,
-                                    size: 46,
-                                    iconSize: 26,
+                                    size: 44,
+                                    iconSize: 24,
                                     tooltip: 'Play / Pause',
                                     onTap: widget.onTogglePlay,
                                   ),
-                                  const SizedBox(width: 12),
+                                  const SizedBox(width: 14),
                                   YoinMechanicalButton(
                                     icon: Icons.skip_next_rounded,
                                     spec: spec,
-                                    size: 38,
-                                    iconSize: 22,
+                                    size: 36,
+                                    iconSize: 21,
                                     tooltip: 'Next',
                                     onTap: widget.onNext,
                                   ),

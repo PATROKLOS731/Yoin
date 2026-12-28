@@ -405,7 +405,7 @@ class _LibraryTabState extends ConsumerState<LibraryTab> {
               padding: const EdgeInsets.all(22),
               decoration: yoinSkinSurfaceDecoration(visual: visual, accent: accent, selected: false),
               child: Text(
-                'No custom playlists yet. Tap the Playlist icon in the player or bookmark a Spotify import from Discover!',
+                'No custom playlists yet. Tap the Playlist icon in the player to save your current queue.',
                 style: TextStyle(
                     fontSize: 13, color: Colors.white.withValues(alpha: 0.62)),
               ),

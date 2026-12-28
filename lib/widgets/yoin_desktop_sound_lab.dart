@@ -570,12 +570,13 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
     final knobSize = isCompact ? 46.0 : 52.0;
 
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // LEFT: Spatial & Time FX Mode Matrix + Mechanical Switches
         Expanded(
           flex: 5,
           child: Container(
+            constraints: BoxConstraints(minHeight: isCompact ? 138 : 154),
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: Colors.black.withValues(alpha: isMono ? 1.0 : 0.36),
@@ -584,8 +585,8 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
                   Border.all(color: spec.borderColor.withValues(alpha: 0.48)),
             ),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
                   children: [
@@ -686,6 +687,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
         Expanded(
           flex: 6,
           child: Container(
+            constraints: BoxConstraints(minHeight: isCompact ? 138 : 154),
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
             decoration: BoxDecoration(
               color: Colors.black.withValues(alpha: isMono ? 1.0 : 0.36),
@@ -694,6 +696,7 @@ class _YoinDesktopSoundLabState extends ConsumerState<YoinDesktopSoundLab> {
                   Border.all(color: spec.borderColor.withValues(alpha: 0.48)),
             ),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(

@@ -7,6 +7,20 @@ import 'yt_music_client.dart';
 
 typedef StrMap = Map<String, String>;
 
+class ResolvedAudioStream {
+  const ResolvedAudioStream({
+    required this.url,
+    required this.headers,
+    required this.expiresAt,
+  });
+
+  final String url;
+  final Map<String, String> headers;
+  final DateTime expiresAt;
+
+  bool get isExpired => DateTime.now().isAfter(expiresAt);
+}
+
 class ImportedPlaylistResult {
   const ImportedPlaylistResult({
     required this.name,
@@ -20,12 +34,23 @@ class ImportedPlaylistResult {
 }
 
 class SpotifyYouTubeBridge {
-  static final StrMap _resolvedUrlCache = {};
+  static final Map<String, ResolvedAudioStream> _resolvedStreamCache = {};
+
+  static const _uaAndroidVr =
+      'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
+  static const _uaIos =
+      'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+  static const _uaAndroidMusic =
+      'com.google.android.apps.youtube.music/8.44.52 (Linux; U; Android 14; en_US)';
+  static const _uaTv = 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version';
+  static const _uaSafari =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15';
 
   static String? extractYouTubeVideoId(String input) {
     final s = input.trim();
     final patterns = [
-      RegExp(r'(?:youtube\.com/watch\?.*?v=|music\.youtube\.com/watch\?.*?v=)([a-zA-Z0-9_-]{11})'),
+      RegExp(
+          r'(?:youtube\.com/watch\?.*?v=|music\.youtube\.com/watch\?.*?v=)([a-zA-Z0-9_-]{11})'),
       RegExp(r'youtu\.be/([a-zA-Z0-9_-]{11})'),
       RegExp(r'youtube\.com/shorts/([a-zA-Z0-9_-]{11})'),
       RegExp(r'youtube\.com/embed/([a-zA-Z0-9_-]{11})'),
@@ -52,20 +77,13 @@ class SpotifyYouTubeBridge {
       if (track != null) return [track];
     }
 
-    // 1. Primary: YouTube Music Innertube (official songs + square covers)
     var tracks = await YtMusicClient.searchSongs(q);
-
-    // 2. Fallback: YouTube Web HTML ytInitialData
     if (tracks.isEmpty) {
       tracks = await _searchYouTubeHtml(q);
     }
-
-    // 3. Fallback: youtube_explode_dart
     if (tracks.isEmpty) {
       tracks = await _searchViaExplode(q);
     }
-
-    // 4. Fallback: iTunes Music Catalog
     if (tracks.isEmpty) {
       tracks = await _searchItunesFallback(q);
     }
@@ -262,9 +280,8 @@ class SpotifyYouTubeBridge {
   static Future<List<YoinTrack>> _searchViaExplode(String query) async {
     final yt = YoutubeExplode();
     try {
-      final list = await yt.search
-          .search(query)
-          .timeout(const Duration(seconds: 8));
+      final list =
+          await yt.search.search(query).timeout(const Duration(seconds: 8));
       final out = <YoinTrack>[];
       for (final v in list) {
         if (v.isLive) continue;
@@ -466,7 +483,7 @@ class SpotifyYouTubeBridge {
   }
 
   static void invalidateUrlCache(String trackPath) {
-    _resolvedUrlCache.remove(trackPath);
+    _resolvedStreamCache.remove(trackPath);
   }
 
   static Future<String?> resolveVideoId(YoinTrack track) async {
@@ -493,60 +510,296 @@ class SpotifyYouTubeBridge {
     YoinTrack track, {
     bool forceRefresh = false,
   }) async {
-    if (!track.isStream) return track.path;
-    if (forceRefresh) _resolvedUrlCache.remove(track.path);
-    final cached = _resolvedUrlCache[track.path];
-    if (cached != null) return cached;
+    final res = await resolvePlayableStream(track, forceRefresh: forceRefresh);
+    return res?.url;
+  }
+
+  /// Resolves a verified, 200/206-probed audio stream + matching client headers.
+  static Future<ResolvedAudioStream?> resolvePlayableStream(
+    YoinTrack track, {
+    bool forceRefresh = false,
+  }) async {
+    if (!track.isStream) {
+      return ResolvedAudioStream(
+        url: track.path,
+        headers: const {},
+        expiresAt: DateTime.now().add(const Duration(days: 1)),
+      );
+    }
+
+    if (forceRefresh) _resolvedStreamCache.remove(track.path);
+    final cached = _resolvedStreamCache[track.path];
+    if (cached != null && !cached.isExpired) {
+      return cached;
+    }
 
     final videoId = await resolveVideoId(track);
     if (videoId == null || videoId.isEmpty) return null;
 
+    ResolvedAudioStream store(String url, Map<String, String> headers) {
+      final entry = ResolvedAudioStream(
+        url: url,
+        headers: headers,
+        expiresAt: DateTime.now().add(const Duration(minutes: 40)),
+      );
+      if (_resolvedStreamCache.length > 60) {
+        _resolvedStreamCache.remove(_resolvedStreamCache.keys.first);
+      }
+      _resolvedStreamCache[track.path] = entry;
+      return entry;
+    }
+
+    // 1. Direct InnerTube /youtubei/v1/player (ANDROID_VR -> IOS -> ANDROID_MUSIC)
+    final directAttempts = <({
+      String endpoint,
+      Map<String, dynamic> clientObj,
+      String clientNameId,
+      String clientVer,
+      String ua,
+    })>[
+      (
+        endpoint: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        clientObj: {
+          'clientName': 'ANDROID_VR',
+          'clientVersion': '1.60.19',
+          'deviceMake': 'Oculus',
+          'deviceModel': 'Quest 3',
+          'osName': 'Android',
+          'osVersion': '12L',
+          'androidSdkVersion': 32,
+          'hl': 'en',
+          'gl': 'IN',
+        },
+        clientNameId: '28',
+        clientVer: '1.60.19',
+        ua: _uaAndroidVr,
+      ),
+      (
+        endpoint: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        clientObj: {
+          'clientName': 'IOS',
+          'clientVersion': '20.10.4',
+          'deviceMake': 'Apple',
+          'deviceModel': 'iPhone16,2',
+          'osName': 'iPhone',
+          'osVersion': '18.3.2.22D82',
+          'hl': 'en',
+          'gl': 'IN',
+        },
+        clientNameId: '5',
+        clientVer: '20.10.4',
+        ua: _uaIos,
+      ),
+      (
+        endpoint:
+            'https://music.youtube.com/youtubei/v1/player?prettyPrint=false',
+        clientObj: {
+          'clientName': 'ANDROID_MUSIC',
+          'clientVersion': '8.44.52',
+          'androidSdkVersion': 34,
+          'hl': 'en',
+          'gl': 'IN',
+        },
+        clientNameId: '21',
+        clientVer: '8.44.52',
+        ua: _uaAndroidMusic,
+      ),
+    ];
+
+    for (final a in directAttempts) {
+      final urls = await _fetchInnertubePlayerAudioUrls(
+        videoId: videoId,
+        endpoint: a.endpoint,
+        clientObj: a.clientObj,
+        clientNameId: a.clientNameId,
+        clientVer: a.clientVer,
+        ua: a.ua,
+      );
+      final headers = {'User-Agent': a.ua};
+      for (final u in urls) {
+        if (await _probeStreamReachable(u, headers)) {
+          return store(u, headers);
+        }
+      }
+    }
+
+    // 2. Fallback: youtube_explode_dart with matching User-Agent per client + 206 probe
     final yt = YoutubeExplode();
     try {
-      final clientAttempts = [
-        [YoutubeApiClient.androidVr, YoutubeApiClient.ios],
-        [YoutubeApiClient.tv, YoutubeApiClient.safari],
-        null,
+      final explodeAttempts = <({List<YoutubeApiClient>? clients, String ua})>[
+        (clients: [YoutubeApiClient.androidVr], ua: _uaAndroidVr),
+        (clients: [YoutubeApiClient.ios], ua: _uaIos),
+        (clients: [YoutubeApiClient.tv], ua: _uaTv),
+        (clients: [YoutubeApiClient.safari], ua: _uaSafari),
+        (clients: null, ua: _uaAndroidVr),
       ];
 
-      for (final clients in clientAttempts) {
+      for (final attempt in explodeAttempts) {
         try {
-          final manifest = clients == null
+          final manifest = attempt.clients == null
               ? await yt.videos.streams
                   .getManifest(videoId)
                   .timeout(const Duration(seconds: 9))
               : await yt.videos.streams
-                  .getManifest(videoId, ytClients: clients)
+                  .getManifest(videoId, ytClients: attempt.clients!)
                   .timeout(const Duration(seconds: 9));
 
-          final url = _pickBestStreamUrl(manifest);
-          if (url != null && url.isNotEmpty) {
-            if (_resolvedUrlCache.length > 60) {
-              _resolvedUrlCache.remove(_resolvedUrlCache.keys.first);
+          final candidates = _collectRankedStreamUrls(manifest);
+          final headers = {'User-Agent': attempt.ua};
+          for (final u in candidates) {
+            if (await _probeStreamReachable(u, headers)) {
+              return store(u, headers);
             }
-            _resolvedUrlCache[track.path] = url;
-            return url;
           }
         } catch (_) {}
       }
-      return null;
     } finally {
       yt.close();
     }
+
+    // 3. Final desktop fallback: yt-dlp (if installed in PATH)
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      try {
+        final proc = await Process.run(
+          'yt-dlp',
+          [
+            '-f',
+            'bestaudio[ext=m4a]/bestaudio',
+            '--no-playlist',
+            '-g',
+            'https://www.youtube.com/watch?v=$videoId',
+          ],
+        ).timeout(const Duration(seconds: 12));
+        if (proc.exitCode == 0) {
+          final lines = (proc.stdout as String)
+              .split(RegExp(r'\r?\n'))
+              .map((l) => l.trim())
+              .where((l) => l.startsWith('http'))
+              .toList();
+          if (lines.isNotEmpty) {
+            return store(lines.first, const {});
+          }
+        }
+      } catch (_) {}
+    }
+
+    return null;
   }
 
-  static String? _pickBestStreamUrl(StreamManifest manifest) {
+  static Future<List<String>> _fetchInnertubePlayerAudioUrls({
+    required String videoId,
+    required String endpoint,
+    required Map<String, dynamic> clientObj,
+    required String clientNameId,
+    required String clientVer,
+    required String ua,
+  }) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.postUrl(Uri.parse(endpoint));
+      req.headers.contentType = ContentType.json;
+      req.headers.set('User-Agent', ua);
+      req.headers.set('X-YouTube-Client-Name', clientNameId);
+      req.headers.set('X-YouTube-Client-Version', clientVer);
+      req.add(utf8.encode(jsonEncode({
+        'context': {'client': clientObj},
+        'videoId': videoId,
+        'contentCheckOk': true,
+        'racyCheckOk': true,
+      })));
+
+      final res = await req.close().timeout(const Duration(seconds: 7));
+      if (res.statusCode != 200) return const [];
+      final decoded = jsonDecode(await res.transform(utf8.decoder).join());
+      if (decoded is! Map) return const [];
+
+      final sd = decoded['streamingData'];
+      if (sd is! Map) return const [];
+
+      final scored = <({String url, int score})>[];
+
+      void inspectFormats(dynamic list, {required bool isAdaptive}) {
+        if (list is! List) return;
+        for (final f in list) {
+          if (f is! Map) continue;
+          final url = f['url'] as String?;
+          if (url == null || url.isEmpty) continue;
+          final mime = ((f['mimeType'] as String?) ?? '').toLowerCase();
+          final bitrate = (f['bitrate'] as num?)?.toInt() ?? 0;
+
+          if (isAdaptive) {
+            if (!mime.startsWith('audio/')) continue;
+            final mp4Bonus = mime.contains('audio/mp4') ? 500000 : 0;
+            scored.add((url: url, score: 1000000 + mp4Bonus + bitrate));
+          } else {
+            scored.add((url: url, score: 200000 + bitrate));
+          }
+        }
+      }
+
+      inspectFormats(sd['adaptiveFormats'], isAdaptive: true);
+      inspectFormats(sd['formats'], isAdaptive: false);
+
+      final hls = sd['hlsManifestUrl'] as String?;
+      if (hls != null && hls.isNotEmpty) {
+        scored.add((url: hls, score: 50000));
+      }
+
+      scored.sort((a, b) => b.score.compareTo(a.score));
+      return scored.take(4).map((e) => e.url).toList();
+    } catch (_) {
+      return const [];
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<bool> _probeStreamReachable(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final uri = Uri.parse(url);
+      final req = await client.getUrl(uri);
+      headers.forEach((k, v) => req.headers.set(k, v));
+      final isHls = url.contains('.m3u8') || url.contains('manifest/hls');
+      if (!isHls) {
+        req.headers.set('Range', 'bytes=0-511');
+      }
+      final res = await req.close().timeout(const Duration(seconds: 4));
+      final ok = res.statusCode == 200 || res.statusCode == 206;
+      final contentType =
+          (res.headers.contentType?.mimeType ?? '').toLowerCase();
+      res.listen((_) {}, onError: (_) {}).cancel();
+      if (!ok) return false;
+      if (!isHls && contentType.startsWith('text/html')) return false;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static List<String> _collectRankedStreamUrls(StreamManifest manifest) {
+    final out = <String>[];
     final audioList = manifest.audioOnly.toList()
       ..sort((a, b) =>
           b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
-    if (audioList.isNotEmpty) {
-      final mp4 = audioList.where((s) => s.container.name == 'mp4').toList();
-      if (mp4.isNotEmpty) return mp4.first.url.toString();
-      return audioList.first.url.toString();
+    for (final s in audioList.where((s) => s.container.name == 'mp4')) {
+      out.add(s.url.toString());
     }
-    if (manifest.muxed.isNotEmpty) return manifest.muxed.first.url.toString();
-    if (manifest.hls.isNotEmpty) return manifest.hls.first.url.toString();
-    return null;
+    for (final s in audioList.where((s) => s.container.name != 'mp4')) {
+      out.add(s.url.toString());
+    }
+    for (final s in manifest.muxed) {
+      out.add(s.url.toString());
+    }
+    for (final s in manifest.hls) {
+      out.add(s.url.toString());
+    }
+    return out.take(4).toList();
   }
 
   /// Uses official YouTube Music Radio (RDAMVM) when possible, else YT Music song search!
@@ -563,7 +816,10 @@ class SpotifyYouTubeBridge {
     }
 
     if (found.isEmpty) {
-      final parsed = MediaNameCleaner.parse(seed.title);
+      final parsed = MediaNameCleaner.parse(
+        seed.title,
+        knownArtist: seed.artistOverride,
+      );
       final seedQuery = (seed.artistOverride?.isNotEmpty == true)
           ? seed.artistOverride!
           : (parsed.artist ?? parsed.title);
@@ -600,7 +856,10 @@ class SpotifyYouTubeBridge {
 
     for (final local in localLibrary) {
       if (local.isVideo) continue;
-      final parsed = MediaNameCleaner.parse(local.title);
+      final parsed = MediaNameCleaner.parse(
+        local.title,
+        knownArtist: local.artistOverride,
+      );
       final localTitle = _norm(parsed.title);
       final fullLocal = _norm(local.title);
 

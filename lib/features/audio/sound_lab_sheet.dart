@@ -314,7 +314,7 @@ class SoundLabSheet extends ConsumerWidget {
               activeThumbColor: accent,
               title: const Text('Loudness Normalization',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-              subtitle: Text('Auto-level quiet local rips & loud YT Music tracks',
+              subtitle: Text('Auto-level quiet and loud local tracks evenly',
                   style: TextStyle(
                       fontSize: 11,
                       color: Colors.white.withValues(alpha: 0.55))),

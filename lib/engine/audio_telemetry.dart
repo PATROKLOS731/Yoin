@@ -14,6 +14,7 @@ class AudioTelemetry {
     this.dspBypassed = false,
     this.bitPerfect = false,
     this.gaplessEnabled = true,
+    this.trackGainDb,
   });
 
   final int? sampleRate;
@@ -29,6 +30,7 @@ class AudioTelemetry {
   final bool dspBypassed;
   final bool bitPerfect;
   final bool gaplessEnabled;
+  final double? trackGainDb;
 
   String get sampleRateLabel {
     final sr = sampleRate;
@@ -108,6 +110,8 @@ class AudioTelemetry {
     bool? dspBypassed,
     bool? bitPerfect,
     bool? gaplessEnabled,
+    double? trackGainDb,
+    bool clearTrackGain = false,
   }) {
     return AudioTelemetry(
       sampleRate: sampleRate ?? this.sampleRate,
@@ -123,6 +127,7 @@ class AudioTelemetry {
       dspBypassed: dspBypassed ?? this.dspBypassed,
       bitPerfect: bitPerfect ?? this.bitPerfect,
       gaplessEnabled: gaplessEnabled ?? this.gaplessEnabled,
+      trackGainDb: clearTrackGain ? null : (trackGainDb ?? this.trackGainDb),
     );
   }
 }

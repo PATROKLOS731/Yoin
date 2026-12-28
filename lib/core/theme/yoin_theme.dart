@@ -35,6 +35,8 @@ class YoinTheme {
   }
 
   static Color skinAccent(YoinVisualSettings visual, List<Color> palette) {
+    if (visual.minimalMode) return const Color(0xFFDCDCE2);
+    if (visual.customAccent != null) return visual.customAccent!;
     return switch (visual.skin) {
       YoinSkin.hifi => hifiOrange,
       YoinSkin.monolith => Colors.white,

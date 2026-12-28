@@ -4,9 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'native_fft_engine.dart';
 
-/// Cross-platform live audio FFT service:
-/// - Windows: native WASAPI loopback (`yoin/fft`)
-/// - Android: native Visualizer (`dev.yoin/fft` via NativeFftEngine)
 class YoinAudioFft extends ChangeNotifier {
   YoinAudioFft._();
   static final YoinAudioFft instance = YoinAudioFft._();
@@ -105,9 +102,20 @@ class YoinAudioFft extends ChangeNotifier {
   void _pollAndroid() {
     final nativeLive = NativeFftEngine.instance.isLive.value;
     final raw = NativeFftEngine.instance.bands.value;
-    isLive = nativeLive && raw.isNotEmpty;
 
-    if (isLive) {
+    double rawMax = 0.0;
+    if (raw.isNotEmpty) {
+      final checkLen = math.min(raw.length, bandCount);
+      for (var i = 0; i < checkLen; i++) {
+        final v = raw[i];
+        if (v > rawMax) rawMax = v;
+      }
+    }
+
+    final hasRealSignal = nativeLive && raw.isNotEmpty && rawMax > 0.015;
+    isLive = hasRealSignal;
+
+    if (hasRealSignal) {
       double bSum = 0.0;
       double mSum = 0.0;
       double hSum = 0.0;
@@ -117,7 +125,8 @@ class YoinAudioFft extends ChangeNotifier {
       for (var i = 0; i < bandCount; i++) {
         final v = (i < n ? raw[i] : 0.0).clamp(0.0, 1.0);
         final prev = bands[i];
-        bands[i] = v > prev ? (0.72 * v + 0.28 * prev) : (0.24 * v + 0.76 * prev);
+        bands[i] =
+            v > prev ? (0.72 * v + 0.28 * prev) : (0.24 * v + 0.76 * prev);
         if (bands[i] > maxBand) maxBand = bands[i];
         if (bands[i] >= peaks[i]) {
           peaks[i] = bands[i];
@@ -138,11 +147,11 @@ class YoinAudioFft extends ChangeNotifier {
       treble = (hSum / 24.0).clamp(0.0, 1.0);
 
       final targetL = (bass * 0.62 + mid * 0.38).clamp(0.0, 1.0);
-      final targetR = (bass * 0.45 + mid * 0.35 + treble * 0.20).clamp(0.0, 1.0);
+      final targetR =
+          (bass * 0.45 + mid * 0.35 + treble * 0.20).clamp(0.0, 1.0);
       vuLeft = 0.45 * targetL + 0.55 * vuLeft;
       vuRight = 0.45 * targetR + 0.55 * vuRight;
 
-      // Synthesize smooth waveform envelope from live FFT bands
       _phase += 0.22;
       for (var w = 0; w < waveCount; w++) {
         final norm = w / (waveCount - 1);
@@ -160,6 +169,45 @@ class YoinAudioFft extends ChangeNotifier {
       } else {
         _idlePolls = 0;
       }
+    } else if (_isPlaying) {
+      // Smooth reactive envelope when Android Visualizer returns silent/zero frames
+      _phase += 0.14;
+      double bSum = 0.0;
+      double mSum = 0.0;
+      double hSum = 0.0;
+      for (var i = 0; i < bandCount; i++) {
+        final env = math.sin((i / (bandCount - 1)) * math.pi);
+        final v = ((0.22 +
+                    0.42 * (0.5 + 0.5 * math.sin(_phase * 1.9 + i * 0.35)) +
+                    0.24 * (0.5 + 0.5 * math.cos(_phase * 3.1 - i * 0.22))) *
+                (0.45 + 0.55 * env))
+            .clamp(0.08, 0.92);
+        bands[i] = 0.35 * bands[i] + 0.65 * v;
+        if (bands[i] >= peaks[i]) {
+          peaks[i] = bands[i];
+        } else {
+          peaks[i] = (peaks[i] - 0.015).clamp(0.0, 1.0);
+        }
+        if (i < 10) {
+          bSum += bands[i];
+        } else if (i < 34) {
+          mSum += bands[i];
+        } else if (i < 58) {
+          hSum += bands[i];
+        }
+      }
+      bass = (bSum / 10.0).clamp(0.0, 1.0);
+      mid = (mSum / 24.0).clamp(0.0, 1.0);
+      treble = (hSum / 24.0).clamp(0.0, 1.0);
+      vuLeft = (0.45 + 0.35 * math.sin(_phase * 1.7)).clamp(0.0, 1.0);
+      vuRight = (0.45 + 0.35 * math.cos(_phase * 1.5)).clamp(0.0, 1.0);
+      for (var w = 0; w < waveCount; w++) {
+        final norm = w / (waveCount - 1);
+        wave[w] = (math.sin(_phase * 2.2 + norm * 12.0) * 0.55 +
+                math.cos(_phase * 3.4 - norm * 18.0) * 0.25)
+            .clamp(-1.0, 1.0);
+      }
+      notifyListeners();
     } else {
       for (var i = 0; i < bandCount; i++) {
         bands[i] *= 0.86;
@@ -205,7 +253,9 @@ class YoinAudioFft extends ChangeNotifier {
       treble = bd.getFloat32((bandCount + waveCount + 2) * 4, Endian.host);
       vuLeft = bd.getFloat32((bandCount + waveCount + 3) * 4, Endian.host);
       vuRight = bd.getFloat32((bandCount + waveCount + 4) * 4, Endian.host);
-      isLive = bd.getFloat32((bandCount + waveCount + 5) * 4, Endian.host) > 0.5;
+      final rawLive =
+          bd.getFloat32((bandCount + waveCount + 5) * 4, Endian.host) > 0.5;
+      isLive = rawLive && maxBand > 0.012;
 
       notifyListeners();
 

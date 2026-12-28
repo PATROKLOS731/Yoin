@@ -62,19 +62,51 @@ class LyricSearchCandidate {
 
 class LyricsEngine {
   static final _lineTagRe = RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
-  static final _offsetTagRe = RegExp(r'\[offset:\s*([+-]?\d+)\s*\]', caseSensitive: false);
+  static final _offsetTagRe =
+      RegExp(r'\[offset:\s*([+-]?\d+)\s*\]', caseSensitive: false);
   static final _wordTagRe = RegExp(r'<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>');
   static final _srtTimeRe = RegExp(
     r'(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})',
   );
   static Directory? _cacheDir;
+  static bool _migratedLegacyTemp = false;
 
+  /// Permanent offline lyrics store inside Application Support (never wiped by OS temp cleaner).
   static Future<Directory> _getCacheDir() async {
     if (_cacheDir != null) return _cacheDir!;
-    final tmp = await getTemporaryDirectory();
-    final dir = Directory(p.join(tmp.path, 'yoin_lyrics'));
+    Directory base;
+    try {
+      base = await getApplicationSupportDirectory();
+    } catch (_) {
+      base = await getTemporaryDirectory();
+    }
+    final dir = Directory(p.join(base.path, 'yoin_lyrics'));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     _cacheDir = dir;
+
+    if (!_migratedLegacyTemp) {
+      _migratedLegacyTemp = true;
+      try {
+        final tmp = await getTemporaryDirectory();
+        final oldDir = Directory(p.join(tmp.path, 'yoin_lyrics'));
+        if (oldDir.existsSync() && oldDir.path != dir.path) {
+          for (final entity in oldDir.listSync(followLinks: false)) {
+            if (entity is File) {
+              final name = p.basename(entity.path);
+              if (name.endsWith('.lrc') || name.endsWith('.txt')) {
+                final dst = File(p.join(dir.path, name));
+                if (!dst.existsSync()) {
+                  try {
+                    entity.copySync(dst.path);
+                  } catch (_) {}
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     return dir;
   }
 
@@ -84,6 +116,26 @@ class LyricsEngine {
       (acc, c) => ((acc << 5) + acc + c) & 0x7FFFFFFF,
     );
     return '$hash';
+  }
+
+  static Future<bool> hasInternetConnection() async {
+    try {
+      final res = await InternetAddress.lookup('lrclib.net')
+          .timeout(const Duration(seconds: 3));
+      return res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _isRecentMiss(File missFile) {
+    if (!missFile.existsSync()) return false;
+    try {
+      final age = DateTime.now().difference(missFile.lastModifiedSync());
+      return age < const Duration(hours: 24);
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<void> clearCachedLyrics(String mediaPath) async {
@@ -109,13 +161,21 @@ class LyricsEngine {
     if (!mediaPath.startsWith('yoin_stream://')) {
       final lrc = File(p.setExtension(mediaPath, '.lrc'));
       if (lrc.existsSync()) {
-        final parsed = parseLrc(await lrc.readAsString());
-        if (parsed.isNotEmpty) return LyricsResult(lines: parsed, isSynced: true);
+        try {
+          final parsed = parseLrc(await lrc.readAsString());
+          if (parsed.isNotEmpty) {
+            return LyricsResult(lines: parsed, isSynced: true);
+          }
+        } catch (_) {}
       }
       final srt = File(p.setExtension(mediaPath, '.srt'));
       if (srt.existsSync()) {
-        final parsed = parseSrt(await srt.readAsString());
-        if (parsed.isNotEmpty) return LyricsResult(lines: parsed, isSynced: true);
+        try {
+          final parsed = parseSrt(await srt.readAsString());
+          if (parsed.isNotEmpty) {
+            return LyricsResult(lines: parsed, isSynced: true);
+          }
+        } catch (_) {}
       }
     }
 
@@ -125,7 +185,9 @@ class LyricsEngine {
       final cachedLrc = File(p.join(dir.path, '$hash.lrc'));
       if (cachedLrc.existsSync()) {
         final parsed = parseLrc(await cachedLrc.readAsString());
-        if (parsed.isNotEmpty) return LyricsResult(lines: parsed, isSynced: true);
+        if (parsed.isNotEmpty) {
+          return LyricsResult(lines: parsed, isSynced: true);
+        }
       }
       final cachedTxt = File(p.join(dir.path, '$hash.txt'));
       if (cachedTxt.existsSync()) {
@@ -139,7 +201,7 @@ class LyricsEngine {
     return const LyricsResult();
   }
 
-  /// Smart Lyrics Waterfall: YT Music Synced (MPLYt timedLyricsData) <-> LRCLIB Synced -> Plain -> Offline Cache.
+  /// Smart Lyrics Waterfall: YT Music Synced (MPLYt timedLyricsData) <-> LRCLIB Synced -> Plain -> Permanent Offline Cache.
   static Future<LyricsResult> fetchAndCacheBestLyrics({
     required String mediaPath,
     required String rawTitle,
@@ -150,7 +212,12 @@ class LyricsEngine {
     final dir = await _getCacheDir();
     final hash = _hashPath(mediaPath);
     final missFile = File(p.join(dir.path, '$hash.miss'));
-    if (!forceRetry && missFile.existsSync()) {
+    if (!forceRetry && _isRecentMiss(missFile)) {
+      return const LyricsResult();
+    }
+
+    // Never waste time or write a .miss marker if currently offline
+    if (!await hasInternetConnection()) {
       return const LyricsResult();
     }
 
@@ -211,7 +278,7 @@ class LyricsEngine {
       }
     }
 
-    // 4. Save plain lyrics offline if that's the best available
+    // 4. Save plain lyrics permanently offline if that's the best available
     if (plainFallback != null && plainFallback.isNotEmpty) {
       try {
         if (missFile.existsSync()) missFile.deleteSync();
@@ -221,10 +288,66 @@ class LyricsEngine {
       return plainFallback;
     }
 
+    // Only write a 24h miss marker when we actually had internet and found nothing
     try {
       await missFile.writeAsString('0');
     } catch (_) {}
     return const LyricsResult();
+  }
+
+  /// Synthesizes smooth character-weighted word timings for synced LRC lines that
+  /// don't already contain explicit `<mm:ss.xx>` karaoke word tags.
+  static List<LyricLine> _ensureWordTimings(List<LyricLine> lines) {
+    if (lines.isEmpty) return lines;
+    final out = <LyricLine>[];
+    for (var i = 0; i < lines.length; i++) {
+      final cur = lines[i];
+      if (cur.words.isNotEmpty || cur.text == '• • •') {
+        out.add(cur);
+        continue;
+      }
+
+      final startMs = cur.start.inMilliseconds;
+      final nextStartMs = (i + 1 < lines.length)
+          ? lines[i + 1].start.inMilliseconds
+          : startMs + 3800;
+      final rawGap = (nextStartMs - startMs).clamp(600, 12000);
+      // Reserve a slight natural breath pause at the end of each line and cap
+      // vocal duration so instrumental breaks don't stretch the final word.
+      final vocalSpanMs = (rawGap * 0.88).round().clamp(550, 6200);
+
+      final rawTokens = cur.text
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .toList();
+      if (rawTokens.length <= 1) {
+        out.add(LyricLine(
+          start: cur.start,
+          text: cur.text,
+          words: [LyricWord(start: cur.start, text: cur.text)],
+        ));
+        continue;
+      }
+
+      final weights = rawTokens
+          .map((w) => w.runes.length.clamp(2, 12).toDouble())
+          .toList();
+      final totalWeight = weights.fold<double>(0.0, (a, b) => a + b);
+
+      var cursor = startMs.toDouble();
+      final words = <LyricWord>[];
+      for (var w = 0; w < rawTokens.length; w++) {
+        final token = w == rawTokens.length - 1 ? rawTokens[w] : '${rawTokens[w]} ';
+        words.add(LyricWord(
+          start: Duration(milliseconds: cursor.round()),
+          text: token,
+        ));
+        cursor += (weights[w] / totalWeight) * vocalSpanMs;
+      }
+
+      out.add(LyricLine(start: cur.start, text: cur.text, words: words));
+    }
+    return out;
   }
 
   static List<LyricLine> parseLrc(String raw) {
@@ -272,7 +395,7 @@ class LyricsEngine {
     }
 
     lines.sort((a, b) => a.start.compareTo(b.start));
-    return lines;
+    return _ensureWordTimings(lines);
   }
 
   static List<LyricLine> parseSrt(String raw) {
@@ -301,7 +424,7 @@ class LyricsEngine {
       }
     }
     lines.sort((a, b) => a.start.compareTo(b.start));
-    return lines;
+    return _ensureWordTimings(lines);
   }
 
   static List<LyricLine> parsePlain(String raw) {
@@ -342,7 +465,8 @@ class LyricsEngine {
       if (artistName == wantArtist || artistName == primaryArtist) {
         score += 35.0;
       } else if (primaryArtist.length >= 2 &&
-          (artistName.contains(primaryArtist) || primaryArtist.contains(artistName))) {
+          (artistName.contains(primaryArtist) ||
+              primaryArtist.contains(artistName))) {
         score += 22.0;
       } else {
         score -= 18.0;
@@ -358,7 +482,7 @@ class LyricsEngine {
       } else if (diff <= 6) {
         score += 12.0 - diff * 2.0;
       } else {
-        score -= 100.0 + diff * 4.0; // Reject wrong edits / live / sped-up cuts
+        score -= 100.0 + diff * 4.0;
       }
     }
     return score;
@@ -375,7 +499,7 @@ class LyricsEngine {
     final hash = _hashPath(mediaPath);
     final missFile = File(p.join(dir.path, '$hash.miss'));
 
-    if (!forceRetry && missFile.existsSync()) {
+    if (!forceRetry && _isRecentMiss(missFile)) {
       return const LyricsResult();
     }
 
@@ -386,9 +510,8 @@ class LyricsEngine {
     final wantArtist =
         parsed.artist != null ? _normLyricMeta(parsed.artist!) : null;
     final targetSec = duration?.inSeconds ?? 0;
-    final isAmbiguousSingleWord =
-        wantArtist == null && wantTitle.split(' ').where((w) => w.isNotEmpty).length <= 1;
-    // Never blindly guess random English songs for an untagged 1-word file when duration is unknown
+    final isAmbiguousSingleWord = wantArtist == null &&
+        wantTitle.split(' ').where((w) => w.isNotEmpty).length <= 1;
     if (isAmbiguousSingleWord && targetSec <= 0) {
       return const LyricsResult();
     }
@@ -399,7 +522,6 @@ class LyricsEngine {
       var bestSyncedScore = -9999.0;
       Map<String, dynamic>? bestPlain;
 
-      // 1. Exact /api/get lookup first when artist + duration are known (highest sync accuracy)
       if (parsed.artist != null && targetSec > 10) {
         try {
           final exactUri = Uri.https('lrclib.net', '/api/get', {
@@ -408,10 +530,12 @@ class LyricsEngine {
             'duration': '$targetSec',
           });
           final req = await client.getUrl(exactUri);
-          req.headers.set('User-Agent', 'Yoin/1.0 (https://github.com/yoin-player)');
+          req.headers
+              .set('User-Agent', 'Yoin/2.0 (https://github.com/PATROKLOS731/Yoin)');
           final res = await req.close().timeout(const Duration(seconds: 6));
           if (res.statusCode == 200) {
-            final decoded = jsonDecode(await res.transform(utf8.decoder).join());
+            final decoded =
+                jsonDecode(await res.transform(utf8.decoder).join());
             if (decoded is Map<String, dynamic>) {
               final synced = (decoded['syncedLyrics'] as String?)?.trim() ?? '';
               final plain = (decoded['plainLyrics'] as String?)?.trim() ?? '';
@@ -428,7 +552,6 @@ class LyricsEngine {
         } catch (_) {}
       }
 
-      // 2. Scored /api/search fallback across artist+title, full query, and title
       if (bestSynced == null) {
         final attempts = <StrMap>[
           if (parsed.artist != null)
@@ -440,7 +563,8 @@ class LyricsEngine {
         for (final params in attempts) {
           final uri = Uri.https('lrclib.net', '/api/search', params);
           final req = await client.getUrl(uri);
-          req.headers.set('User-Agent', 'Yoin/1.0 (https://github.com/yoin-player)');
+          req.headers
+              .set('User-Agent', 'Yoin/2.0 (https://github.com/PATROKLOS731/Yoin)');
           final res = await req.close().timeout(const Duration(seconds: 7));
           if (res.statusCode != 200) continue;
 
@@ -456,7 +580,9 @@ class LyricsEngine {
             if (synced.isNotEmpty) {
               final itemDur = (item['duration'] as num?)?.toInt() ?? 0;
               final maxDiff = isAmbiguousSingleWord ? 2 : 6;
-              if (targetSec > 0 && itemDur > 0 && (itemDur - targetSec).abs() > maxDiff) {
+              if (targetSec > 0 &&
+                  itemDur > 0 &&
+                  (itemDur - targetSec).abs() > maxDiff) {
                 if (plain.isNotEmpty && bestPlain == null) bestPlain = item;
                 continue;
               }
@@ -487,7 +613,8 @@ class LyricsEngine {
         }
         if (!mediaPath.startsWith('yoin_stream://')) {
           try {
-            await File(p.setExtension(mediaPath, '.lrc')).writeAsString(syncedLrc);
+            await File(p.setExtension(mediaPath, '.lrc'))
+                .writeAsString(syncedLrc);
           } catch (_) {}
         }
         try {
@@ -583,7 +710,7 @@ class LyricsEngine {
     return Duration(minutes: m, seconds: s, milliseconds: ms);
   }
 
-  /// Manual multi-source lyrics search (LRCLIB + YouTube Music) so users can pick the exact song/singer.
+  /// Manual multi-source lyrics search (LRCLIB + YouTube Music).
   static Future<List<LyricSearchCandidate>> searchCandidates(
     String rawQuery, {
     Duration? duration,
@@ -595,16 +722,17 @@ class LyricsEngine {
     final out = <LyricSearchCandidate>[];
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 7);
 
-    // 1. LRCLIB search
     final lrcFuture = () async {
       final list = <LyricSearchCandidate>[];
       try {
         final uri = Uri.https('lrclib.net', '/api/search', {'q': q});
         final req = await client.getUrl(uri);
-        req.headers.set('User-Agent', 'Yoin/1.0 (https://github.com/yoin-player)');
+        req.headers
+            .set('User-Agent', 'Yoin/2.0 (https://github.com/PATROKLOS731/Yoin)');
         final res = await req.close().timeout(const Duration(seconds: 7));
         if (res.statusCode == 200) {
-          final decoded = jsonDecode(await res.transform(utf8.decoder).join());
+          final decoded =
+              jsonDecode(await res.transform(utf8.decoder).join());
           if (decoded is List) {
             for (final item in decoded.take(12)) {
               if (item is! Map<String, dynamic>) continue;
@@ -613,7 +741,8 @@ class LyricsEngine {
               if (synced.isEmpty && plain.isEmpty) continue;
               list.add(LyricSearchCandidate(
                 trackName: (item['trackName'] as String?)?.trim() ?? q,
-                artistName: (item['artistName'] as String?)?.trim() ?? 'Unknown',
+                artistName:
+                    (item['artistName'] as String?)?.trim() ?? 'Unknown',
                 source: 'LRCLIB',
                 isSynced: synced.isNotEmpty,
                 durationSec: (item['duration'] as num?)?.toInt() ?? 0,
@@ -627,7 +756,6 @@ class LyricsEngine {
       return list;
     }();
 
-    // 2. YouTube Music search (great for Haryanvi / Punjabi / regional Indian tracks)
     final ytmFuture = () async {
       final list = <LyricSearchCandidate>[];
       try {
@@ -654,13 +782,12 @@ class LyricsEngine {
 
     try {
       final results = await Future.wait([lrcFuture, ytmFuture]);
-      out.addAll(results[1]); // Put YT Music regional matches near the top
+      out.addAll(results[1]);
       out.addAll(results[0]);
     } finally {
       client.close(force: true);
     }
 
-    // Sort synced first, then closest to track duration
     out.sort((a, b) {
       if (a.isSynced != b.isSynced) return a.isSynced ? -1 : 1;
       if (targetSec > 0 && a.durationSec > 0 && b.durationSec > 0) {

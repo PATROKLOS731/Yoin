@@ -16,6 +16,11 @@ std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> g_window_channe
 bool g_last_maximized = false;
 bool g_in_mini_mode = false;
 bool g_always_on_top = false;
+bool g_in_fullscreen = false;
+LONG g_saved_fs_style = 0;
+WINDOWPLACEMENT g_fs_saved_placement{};
+bool g_has_fs_saved_placement = false;
+
 WINDOWPLACEMENT g_saved_placement{};
 bool g_has_saved_placement = false;
 POINT g_last_mini_pos{0, 0};
@@ -275,6 +280,55 @@ bool FlutterWindow::OnCreate() {
             }
           }
           result->Success(flutter::EncodableValue(g_in_mini_mode));
+        } else if (method == "isFullscreen") {
+          result->Success(flutter::EncodableValue(g_in_fullscreen));
+        } else if (method == "setFullscreen" || method == "toggleFullscreen") {
+          bool enable = !g_in_fullscreen;
+          if (method == "setFullscreen") {
+            if (const auto* b = std::get_if<bool>(call.arguments())) {
+              enable = *b;
+            }
+          }
+          if (enable && !g_in_fullscreen) {
+            if (g_in_mini_mode) {
+              g_in_mini_mode = false;
+              g_always_on_top = false;
+              RemovePropW(hwnd, L"YOIN_MINI_MODE");
+            }
+            g_saved_fs_style = GetWindowLong(hwnd, GWL_STYLE);
+            g_fs_saved_placement = {};
+            g_fs_saved_placement.length = sizeof(WINDOWPLACEMENT);
+            g_has_fs_saved_placement =
+                (GetWindowPlacement(hwnd, &g_fs_saved_placement) != FALSE);
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfo(mon, &mi)) {
+              SetWindowLong(hwnd, GWL_STYLE,
+                            g_saved_fs_style & ~WS_OVERLAPPEDWINDOW);
+              SetWindowPos(
+                  hwnd, HWND_TOP,
+                  mi.rcMonitor.left, mi.rcMonitor.top,
+                  mi.rcMonitor.right - mi.rcMonitor.left,
+                  mi.rcMonitor.bottom - mi.rcMonitor.top,
+                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+              g_in_fullscreen = true;
+            }
+          } else if (!enable && g_in_fullscreen) {
+            g_in_fullscreen = false;
+            SetWindowLong(
+                hwnd, GWL_STYLE,
+                g_saved_fs_style != 0 ? g_saved_fs_style : WS_OVERLAPPEDWINDOW);
+            if (g_has_fs_saved_placement) {
+              SetWindowPlacement(hwnd, &g_fs_saved_placement);
+            }
+            SetWindowPos(
+                hwnd, g_always_on_top ? HWND_TOPMOST : HWND_NOTOPMOST,
+                0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER |
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+          }
+          result->Success(flutter::EncodableValue(g_in_fullscreen));
         } else if (method == "setAlwaysOnTop") {
           bool pin = false;
           if (const auto* b = std::get_if<bool>(call.arguments())) {

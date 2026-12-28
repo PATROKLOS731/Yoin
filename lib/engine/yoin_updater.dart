@@ -56,7 +56,7 @@ class YoinUpdateInfo {
 class YoinUpdater {
   YoinUpdater._();
 
-  static const String currentVersion = '1.5.0';
+  static const String currentVersion = '2.0.0';
   static const String repoSlug = 'PATROKLOS731/Yoin';
   static const String latestApiUrl =
       'https://api.github.com/repos/$repoSlug/releases/latest';

@@ -1,3 +1,5 @@
+import 'widgets/yoin_desktop_full_player.dart';
+import 'widgets/yoin_accent_font_studio.dart';
 import 'engine/crash_diagnostics.dart';
 import 'dart:async';
 import 'dart:io';
@@ -100,7 +102,22 @@ class YoinApp extends StatelessWidget {
       theme: ThemeData.dark(useMaterial3: true).copyWith(
         scaffoldBackgroundColor: YoinTheme.obsidian,
       ),
-      home: const YoinHomeScreen(),
+      home: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) {
+          if (event.logicalKey == LogicalKeyboardKey.space) {
+            final w = FocusManager.instance.primaryFocus?.context?.widget;
+            if (w is EditableText) return KeyEventResult.ignored;
+            if (event is KeyDownEvent) {
+              _YoinHomeScreenState.onSpaceShortcut?.call();
+            }
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: const YoinHomeScreen(),
+      ),
     );
   }
 }
@@ -113,6 +130,18 @@ class YoinHomeScreen extends ConsumerStatefulWidget {
 }
 
 class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
+  static VoidCallback? onSpaceShortcut;
+  int _lastSpaceKeyMs = 0;
+
+  void _triggerSpacePlayPause() {
+    if (!mounted) return;
+    final routeIsCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!routeIsCurrent) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastSpaceKeyMs < 90) return;
+    _lastSpaceKeyMs = now;
+    ref.read(yoinPlayerProvider.notifier).togglePlayPause();
+  }
   final List<YoinFolder> _breadcrumbs = [];
   final GlobalKey<MorphingPlayerOverlayState> _morphKey =
       GlobalKey<MorphingPlayerOverlayState>();
@@ -183,6 +212,7 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _YoinHomeScreenState.onSpaceShortcut = _triggerSpacePlayPause;
     HardwareKeyboard.instance.addHandler(_handleDesktopKeyEvent);
     YoinDb.overridesVersion.addListener(_onOverridesVersionChanged);
     _bootInstantLibrary();
@@ -191,6 +221,9 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
   @override
   void dispose() {
     YoinDb.overridesVersion.removeListener(_onOverridesVersionChanged);
+    if (identical(_YoinHomeScreenState.onSpaceShortcut, _triggerSpacePlayPause)) {
+      _YoinHomeScreenState.onSpaceShortcut = null;
+    }
     HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
     super.dispose();
   }
@@ -557,26 +590,188 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       ),
     );
   }
+  double _preMuteVolume = 100.0;
+
   bool _handleDesktopKeyEvent(KeyEvent event) {
     if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) {
       return false;
     }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
 
-    // Never hijack Space/Arrows while typing in search or dialogs
-    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (focusWidget is EditableText) return false;
-
-    final notifier = ref.read(yoinPlayerProvider.notifier);
     final key = event.logicalKey;
+    final isDown = event is KeyDownEvent;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    final ctrl = HardwareKeyboard.instance.isControlPressed;
 
-    if (key == LogicalKeyboardKey.space && event is KeyDownEvent) {
-      notifier.togglePlayPause();
+    // F11 toggles true OS Fullscreen + opens Full Player even from anywhere
+    if (key == LogicalKeyboardKey.f11 && isDown) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      unawaited(
+        YoinWindowController.instance.toggleFullscreen().then((entered) {
+          if (entered &&
+              mounted &&
+              ref.read(yoinPlayerProvider).currentTrack != null &&
+              _morphKey.currentState?.isExpanded != true) {
+            _morphKey.currentState?.expand();
+          }
+        }),
+      );
       return true;
     }
 
+    // Never hijack keys while typing in a text field or when a modal/dialog is active
+    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focusWidget is EditableText) return false;
+    final routeIsCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!routeIsCurrent) return false;
+
+    final notifier = ref.read(yoinPlayerProvider.notifier);
+    final playerState = ref.read(yoinPlayerProvider);
+    final corePlayer = ref.read(yoinCorePlayerProvider);
+    final visual = ref.read(yoinVisualSettingsProvider);
+    final accent = YoinTheme.skinAccent(visual, playerState.shaderColors);
+
+    // Esc: Exit OS Fullscreen -> Exit Immersive -> Collapse Player -> Breadcrumb Back -> Home
+    if (key == LogicalKeyboardKey.escape && isDown) {
+      if (YoinWindowController.instance.isFullscreen.value) {
+        unawaited(YoinWindowController.instance.setFullscreen(false));
+        return true;
+      }
+      final intercept = YoinDesktopFullPlayer.escapeIntercept;
+      if (intercept != null && intercept()) {
+        return true;
+      }
+      if (_morphKey.currentState?.isExpanded == true) {
+        _morphKey.currentState?.collapse();
+        return true;
+      }
+      if (_tabIndex == 1 && _breadcrumbs.length > 1) {
+        setState(() => _breadcrumbs.removeLast());
+        _loadCurrentFolderProfile();
+        return true;
+      }
+      if (_tabIndex != 0) {
+        setState(() => _tabIndex = 0);
+        return true;
+      }
+      return false;
+    }
+
+    // Ctrl + F or '/' -> Global Offline Search
+    if (((ctrl && key == LogicalKeyboardKey.keyF) ||
+            (!ctrl && !shift && key == LogicalKeyboardKey.slash)) &&
+        isDown) {
+      _openGlobalSearch(accent, notifier);
+      return true;
+    }
+
+    // Ctrl + M -> Toggle Always-On-Top Floating Glass Mini-Pill
+    if (ctrl && key == LogicalKeyboardKey.keyM && isDown) {
+      unawaited(YoinWindowController.instance.toggleMiniMode());
+      return true;
+    }
+
+    // '?' (Shift + /) or F1 -> Keyboard Shortcuts Guide
+    if ((((shift && key == LogicalKeyboardKey.slash) ||
+                key == LogicalKeyboardKey.question ||
+                key == LogicalKeyboardKey.f1)) &&
+        isDown) {
+      unawaited(
+        showYoinShortcutsDialog(context, visual: visual, accent: accent),
+      );
+      return true;
+    }
+
+    if (ctrl) return false;
+
+    // Space -> Play / Pause
+    if (key == LogicalKeyboardKey.space && isDown) {
+      _triggerSpacePlayPause();
+      return true;
+    }
+
+    // F -> Toggle Full Player
+    if (key == LogicalKeyboardKey.keyF && isDown) {
+      if (playerState.currentTrack != null) {
+        if (_morphKey.currentState?.isExpanded == true) {
+          _morphKey.currentState?.collapse();
+        } else {
+          _morphKey.currentState?.expand();
+        }
+        return true;
+      }
+    }
+
+    // L -> Toggle Immersive Cinema Lyrics
+    if (key == LogicalKeyboardKey.keyL && isDown) {
+      if (playerState.currentTrack != null) {
+        if (_morphKey.currentState?.isExpanded != true) {
+          _morphKey.currentState?.expand();
+          Future<void>.delayed(const Duration(milliseconds: 220), () {
+            YoinDesktopFullPlayer.toggleImmersiveLyricsShortcut?.call();
+          });
+        } else {
+          YoinDesktopFullPlayer.toggleImmersiveLyricsShortcut?.call();
+        }
+        return true;
+      }
+    }
+
+    // D -> Cycle Hardware Deck (Cover / Vinyl / Tape / VU / CD)
+    if (key == LogicalKeyboardKey.keyD && isDown) {
+      if (_morphKey.currentState?.isExpanded == true) {
+        YoinDesktopFullPlayer.cycleDeckShortcut?.call();
+        return true;
+      }
+    }
+
+    // N / P -> Next / Previous Track
+    if (key == LogicalKeyboardKey.keyN && isDown) {
+      notifier.next();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyP && isDown) {
+      notifier.previous();
+      return true;
+    }
+
+    // S / R -> Shuffle / Repeat
+    if (key == LogicalKeyboardKey.keyS && isDown) {
+      notifier.toggleShuffle();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyR && isDown) {
+      notifier.cycleRepeat();
+      return true;
+    }
+
+    // M -> Mute / Unmute
+    if (key == LogicalKeyboardKey.keyM && isDown) {
+      final curVol = corePlayer.state.volume;
+      if (curVol > 0.5) {
+        _preMuteVolume = curVol;
+        corePlayer.setVolume(0.0);
+      } else {
+        corePlayer.setVolume(_preMuteVolume > 1.0 ? _preMuteVolume : 80.0);
+      }
+      return true;
+    }
+
+    // Arrow Up / Down -> Volume +/- 5%
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final nextVol = (corePlayer.state.volume + 5.0).clamp(0.0, 100.0);
+      corePlayer.setVolume(nextVol);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      final nextVol = (corePlayer.state.volume - 5.0).clamp(0.0, 100.0);
+      corePlayer.setVolume(nextVol);
+      return true;
+    }
+
+    // Arrow Right / Left -> Seek +/- 5s (Shift = Next/Prev)
     if (key == LogicalKeyboardKey.arrowRight) {
-      if (HardwareKeyboard.instance.isShiftPressed && event is KeyDownEvent) {
+      if (shift && isDown) {
         notifier.next();
       } else {
         final pos = notifier.positionNotifier.value;
@@ -586,9 +781,8 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       }
       return true;
     }
-
     if (key == LogicalKeyboardKey.arrowLeft) {
-      if (HardwareKeyboard.instance.isShiftPressed && event is KeyDownEvent) {
+      if (shift && isDown) {
         notifier.previous();
       } else {
         final pos = notifier.positionNotifier.value;
@@ -598,9 +792,17 @@ class _YoinHomeScreenState extends ConsumerState<YoinHomeScreen> {
       return true;
     }
 
-    if (key == LogicalKeyboardKey.escape && event is KeyDownEvent) {
-      if (_morphKey.currentState?.isExpanded == true) {
-        _morphKey.currentState?.collapse();
+    // 1..4 -> Quick Tab Navigation (when Full Player is collapsed)
+    if (isDown && _morphKey.currentState?.isExpanded != true) {
+      final tabTarget = switch (key) {
+        LogicalKeyboardKey.digit1 => 0,
+        LogicalKeyboardKey.digit2 => 1,
+        LogicalKeyboardKey.digit3 => 2,
+        LogicalKeyboardKey.digit4 => 3,
+        _ => -1,
+      };
+      if (tabTarget >= 0) {
+        setState(() => _tabIndex = tabTarget);
         return true;
       }
     }

@@ -48,6 +48,8 @@ class _TrackThumbnailState extends State<TrackThumbnail> {
   }
 
   void _onCacheUpdated() {
+    final updated = ThumbnailCache.lastUpdatedPath;
+    if (updated != null && updated != widget.track.path) return;
     _load();
   }
 
@@ -87,7 +89,7 @@ class _TrackThumbnailState extends State<TrackThumbnail> {
         fit: StackFit.expand,
         children: [
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 280),
+            duration: const Duration(milliseconds: 240),
             child: _bytes != null
                 ? Image.memory(
                     _bytes!,

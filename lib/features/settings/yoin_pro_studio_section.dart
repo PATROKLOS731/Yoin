@@ -7,16 +7,18 @@ import '../../core/theme/yoin_theme.dart';
 import '../../core/theme/yoin_visual_settings.dart';
 import '../../engine/crash_diagnostics.dart';
 import '../../engine/cross_device_sync_engine.dart';
-import '../../engine/dap_mode_store.dart';
-import '../../engine/dlna_cast_engine.dart';
+import '../../engine/dlna_discovery_engine.dart';
 import '../../engine/library_maintenance_engine.dart';
-import '../../engine/multi_queue_store.dart';
-import '../../engine/replaygain_scanner.dart';
 import '../../engine/scrobble_engine.dart';
 import '../../engine/smart_playlist_engine.dart';
 import '../../engine/yoin_db.dart';
 import '../../engine/yoin_player.dart';
 
+/// Unified Sprint 2 + 3 + 4 Control Center embedded inside Settings:
+/// - Smart Playlists, Duplicate Scanner, M3U8 Import/Export, Batch Tagging
+/// - ListenBrainz / Last.fm Scrobbler + Offline Retry Queue
+/// - PC <-> Android LAN State Sync & DLNA Renderer Discovery
+/// - Opt-In Crash & Audio Device Diagnostics
 class YoinProStudioSection extends ConsumerStatefulWidget {
   const YoinProStudioSection({super.key});
 
@@ -29,8 +31,8 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
   bool _diagEnabled = true;
   bool _scrobbleEnabled = false;
   int _pendingScrobbles = 0;
-  int _savedQueuesCount = 0;
-  DapModeConfig _dap = const DapModeConfig();
+  bool _dlnaScanning = false;
+  List<DlnaRendererDevice> _dlnaDevices = const [];
 
   @override
   void initState() {
@@ -42,15 +44,11 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
     await CrashDiagnostics.instance.init();
     final sc = await ScrobbleEngine.instance.loadConfig();
     final pending = await ScrobbleEngine.instance.getPendingQueue();
-    final queues = await MultiQueueStore.loadAll();
-    final dap = await DapModeStore.load();
     if (!mounted) return;
     setState(() {
       _diagEnabled = CrashDiagnostics.instance.enabled;
       _scrobbleEnabled = sc.enabled;
       _pendingScrobbles = pending.length;
-      _savedQueuesCount = queues.length;
-      _dap = dap;
     });
   }
 
@@ -68,7 +66,6 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
     final accent = YoinTheme.skinAccent(visual, playerState.shaderColors);
     final isMono = visual.isMonolith;
     final ctrlR = isMono ? 0.0 : 12.0;
-    final castDev = DlnaCastEngine.instance.activeDevice;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -109,45 +106,19 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
               ),
               const SizedBox(height: 12),
 
-              // 0. Dedicated Offline Music Phone (DAP Mode) & Home Widget Setup
-              _StudioTile(
-                icon: Icons.phonelink_setup_rounded,
-                title: 'Dedicated Offline Phone (DAP Mode)',
-                subtitle: _dap.enabled
-                    ? 'ACTIVE · Offline Lock${_dap.autoResumeOnLaunch ? ' · Auto-Resume' : ''}${_dap.autoPlayOnHeadsetConnect ? ' · DAC Auto-Play' : ''}'
-                    : 'Turn this phone into a pure offline Hi-Fi DAP + sync 4×4 Queue Widget',
-                accent: accent,
-                isMono: isMono,
-                onTap: () => _openDapModeDialog(accent, isMono, ctrlR),
-              ),
-
-              // 1. Multi-Queue Manager (Up to 20 independent queues)
-              _StudioTile(
-                icon: Icons.queue_music_rounded,
-                title: 'Multi-Queue Slots (Up to 20 Queues)',
-                subtitle: _savedQueuesCount == 0
-                    ? 'Save & switch between independent queues with resume positions'
-                    : '$_savedQueuesCount saved queue slot(s) ready to swap',
-                accent: accent,
-                isMono: isMono,
-                onTap: () => _openMultiQueueDialog(accent, isMono, ctrlR),
-              ),
-
-              // 2. Smart Playlists & Custom Rule Builder
+              // 1. Smart Playlists & Library Maintenance
               _StudioTile(
                 icon: Icons.auto_awesome_rounded,
-                title: 'Smart Playlists & Custom Rule Builder',
-                subtitle: 'Lossless Vault, Heavy Rotation, CUE Albums + author custom rules',
+                title: 'Smart Playlists & Rules',
+                subtitle: 'Lossless Vault, Heavy Rotation, CUE Albums & custom rules',
                 accent: accent,
                 isMono: isMono,
                 onTap: () => _openSmartPlaylistsDialog(accent, isMono, ctrlR),
               ),
-
-              // 3. Library Hygiene (ReplayGain Scanner, Duplicates, M3U8, On-Disk FLAC/MP3 Batch Tagger)
               _StudioTile(
                 icon: Icons.cleaning_services_rounded,
-                title: 'Library Hygiene (RG Scan · Duplicates · M3U8 · Disk Tags)',
-                subtitle: 'Scan & write ReplayGain 2.0, find duplicates, write FLAC/MP3 tags',
+                title: 'Library Hygiene (Duplicates · M3U8 · Batch Tags)',
+                subtitle: 'Find exact/fuzzy duplicates, export/import .m3u8, batch tag',
                 accent: accent,
                 isMono: isMono,
                 onTap: () => _openLibraryMaintenanceDialog(accent, isMono, ctrlR),
@@ -155,19 +126,7 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
 
               const Divider(height: 18, color: Colors.white12),
 
-              // 4. Full DLNA / UPnP Network Audio Caster
-              _StudioTile(
-                icon: Icons.cast_connected_rounded,
-                title: 'DLNA / UPnP Network Audio Cast',
-                subtitle: castDev != null
-                    ? 'Casting to ${castDev.friendlyName} (${castDev.ip})'
-                    : 'Stream local FLAC/MP3 directly to LAN speakers, AVRs & TVs',
-                accent: accent,
-                isMono: isMono,
-                onTap: () => _openDlnaCastDialog(accent, isMono, ctrlR),
-              ),
-
-              // 5. Scrobbling (ListenBrainz & Last.fm)
+              // 2. Scrobbling (ListenBrainz & Last.fm)
               _StudioTile(
                 icon: Icons.rss_feed_rounded,
                 title: 'Last.fm & ListenBrainz Scrobbler',
@@ -179,7 +138,7 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                 onTap: () => _openScrobblerDialog(accent, isMono, ctrlR),
               ),
 
-              // 6. Cross-Device LAN Sync
+              // 3. Cross-Device LAN Sync
               _StudioTile(
                 icon: Icons.sync_alt_rounded,
                 title: 'PC ↔ Android LAN State Sync',
@@ -191,9 +150,34 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                 onTap: () => _openLanSyncDialog(accent, isMono, ctrlR),
               ),
 
+              // 4. DLNA / UPnP Network Renderer Discovery
+              _StudioTile(
+                icon: Icons.cast_rounded,
+                title: 'DLNA / UPnP Network Renderers',
+                subtitle: _dlnaScanning
+                    ? 'Scanning local network via SSDP...'
+                    : (_dlnaDevices.isEmpty
+                        ? 'Tap to scan LAN speakers, AVR receivers & smart TVs'
+                        : '${_dlnaDevices.length} renderer(s) discovered on LAN'),
+                accent: accent,
+                isMono: isMono,
+                onTap: () async {
+                  setState(() => _dlnaScanning = true);
+                  final found = await DlnaDiscoveryEngine.discover();
+                  if (!mounted) return;
+                  setState(() {
+                    _dlnaScanning = false;
+                    _dlnaDevices = found;
+                  });
+                  _toast(found.isEmpty
+                      ? 'No UPnP/DLNA renderers responded on LAN.'
+                      : 'Found ${found.length}: ${found.map((d) => d.name).join(', ')}');
+                },
+              ),
+
               const Divider(height: 18, color: Colors.white12),
 
-              // 7. Diagnostics & Crash Telemetry
+              // 5. Diagnostics & Crash Telemetry
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
@@ -238,354 +222,6 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
     );
   }
 
-  Future<void> _openDapModeDialog(
-    Color accent,
-    bool isMono,
-    double ctrlR,
-  ) async {
-    var cfg = await DapModeStore.load();
-    if (!mounted) return;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => Dialog(
-          backgroundColor: const Color(0xFF10131A),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ctrlR),
-            side: BorderSide(color: accent.withValues(alpha: 0.45)),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 490),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.phonelink_setup_rounded, color: accent, size: 18),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'DEDICATED OFFLINE DAP SETUP',
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded,
-                            size: 18, color: Colors.white60),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Optimized for a dedicated offline music phone: zero background network chatter, instant resume, automatic playback when plugging in IEMs/USB-DAC/BT, and a full 4×4 interactive Queue Home Widget.',
-                    style: TextStyle(fontSize: 11.5, color: Colors.white60),
-                  ),
-                  const SizedBox(height: 12),
-                  ElevatedButton.icon(
-                    onPressed: () async {
-                      cfg = await DapModeStore.activateDedicatedDapPreset();
-                      await _refreshStatus();
-                      ref.read(yoinPlayerProvider.notifier).refreshHomeWidgetNow();
-                      if (ctx.mounted) setLocal(() {});
-                      _toast('Dedicated Offline DAP Mode activated!');
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: Colors.black,
-                    ),
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: const Text(
-                      '1-Tap Activate Dedicated Offline DAP Setup',
-                      style: TextStyle(fontWeight: FontWeight.w900),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeThumbColor: accent,
-                    title: const Text('Pure Offline Lock',
-                        style: TextStyle(color: Colors.white, fontSize: 13)),
-                    subtitle: const Text(
-                        'Disables online cover/lyrics fetches & keeps radio 100% local',
-                        style: TextStyle(color: Colors.white54, fontSize: 11)),
-                    value: cfg.offlineOnly,
-                    onChanged: (v) async {
-                      cfg = cfg.copyWith(offlineOnly: v, enabled: v || cfg.autoResumeOnLaunch || cfg.autoPlayOnHeadsetConnect);
-                      await DapModeStore.save(cfg);
-                      await _refreshStatus();
-                      setLocal(() {});
-                    },
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeThumbColor: accent,
-                    title: const Text('Auto-Resume on Launch',
-                        style: TextStyle(color: Colors.white, fontSize: 13)),
-                    subtitle: const Text(
-                        'Immediately resumes your last song & timestamp on app open',
-                        style: TextStyle(color: Colors.white54, fontSize: 11)),
-                    value: cfg.autoResumeOnLaunch,
-                    onChanged: (v) async {
-                      cfg = cfg.copyWith(autoResumeOnLaunch: v, enabled: v || cfg.offlineOnly || cfg.autoPlayOnHeadsetConnect);
-                      await DapModeStore.save(cfg);
-                      await _refreshStatus();
-                      setLocal(() {});
-                    },
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeThumbColor: accent,
-                    title: const Text('Wired / USB-DAC / Bluetooth Auto-Play',
-                        style: TextStyle(color: Colors.white, fontSize: 13)),
-                    subtitle: const Text(
-                        'Starts playback automatically when headphones or DAC connect',
-                        style: TextStyle(color: Colors.white54, fontSize: 11)),
-                    value: cfg.autoPlayOnHeadsetConnect,
-                    onChanged: (v) async {
-                      cfg = cfg.copyWith(autoPlayOnHeadsetConnect: v, enabled: v || cfg.offlineOnly || cfg.autoResumeOnLaunch);
-                      await DapModeStore.save(cfg);
-                      await _refreshStatus();
-                      setLocal(() {});
-                    },
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    activeThumbColor: accent,
-                    title: const Text('Desk Console Wake Lock (Keep Screen On)',
-                        style: TextStyle(color: Colors.white, fontSize: 13)),
-                    subtitle: const Text(
-                        'Keeps screen awake while playing (auto-sleeps when paused)',
-                        style: TextStyle(color: Colors.white54, fontSize: 11)),
-                    value: cfg.keepScreenOnWhilePlaying,
-                    onChanged: (v) async {
-                      cfg = cfg.copyWith(keepScreenOnWhilePlaying: v);
-                      await DapModeStore.save(cfg);
-                      await DapModeStore.syncScreenWakeLock(
-                        isPlaying: ref.read(yoinPlayerProvider).isPlaying,
-                      );
-                      await _refreshStatus();
-                      setLocal(() {});
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      ref.read(yoinPlayerProvider.notifier).refreshHomeWidgetNow();
-                      _toast('Synced live controls & queue to Android Home Widget!');
-                    },
-                    icon: Icon(Icons.widgets_rounded, size: 16, color: accent),
-                    label: const Text('Force Sync Home Widget & Queue Now'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // MULTI-QUEUE SLOTS DIALOG (Up to 20 independent queues)
-  // ---------------------------------------------------------------------------
-  Future<void> _openMultiQueueDialog(
-    Color accent,
-    bool isMono,
-    double ctrlR,
-  ) async {
-    final notifier = ref.read(yoinPlayerProvider.notifier);
-    final nameCtrl = TextEditingController();
-    var slots = await MultiQueueStore.loadAll();
-    if (!mounted) return;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          final curState = ref.read(yoinPlayerProvider);
-          return Dialog(
-            backgroundColor: const Color(0xFF10131A),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ctrlR),
-              side: BorderSide(color: accent.withValues(alpha: 0.45)),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 500, maxHeight: 540),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.queue_music_rounded, color: accent, size: 18),
-                        const SizedBox(width: 8),
-                        const Text(
-                          'MULTI-QUEUE SLOTS (MAX 20)',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
-                          ),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded,
-                              size: 18, color: Colors.white60),
-                          onPressed: () => Navigator.of(ctx).pop(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: nameCtrl,
-                            style: const TextStyle(color: Colors.white, fontSize: 12),
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              labelText: 'Save current queue as...',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton(
-                          onPressed: curState.queue.isEmpty
-                              ? null
-                              : () async {
-                                  await MultiQueueStore.saveSlot(
-                                    name: nameCtrl.text,
-                                    tracks: curState.queue,
-                                    currentIndex: curState.currentIndex,
-                                    positionMs: notifier
-                                        .positionNotifier.value.inMilliseconds,
-                                  );
-                                  nameCtrl.clear();
-                                  slots = await MultiQueueStore.loadAll();
-                                  await _refreshStatus();
-                                  if (ctx.mounted) setLocal(() {});
-                                },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: accent,
-                            foregroundColor: Colors.black,
-                          ),
-                          child: const Text('Save Slot',
-                              style: TextStyle(fontWeight: FontWeight.w900)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Flexible(
-                      child: slots.isEmpty
-                          ? const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(20),
-                                child: Text(
-                                  'No saved queues yet. Play an album/folder and save it as a slot to switch anytime.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                      fontSize: 12, color: Colors.white54),
-                                ),
-                              ),
-                            )
-                          : ListView.separated(
-                              shrinkWrap: true,
-                              itemCount: slots.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 6),
-                              itemBuilder: (_, i) {
-                                final slot = slots[i];
-                                final curTrack = (slot.currentIndex >= 0 &&
-                                        slot.currentIndex < slot.tracks.length)
-                                    ? slot.tracks[slot.currentIndex].title
-                                    : '';
-                                return ListTile(
-                                  dense: true,
-                                  tileColor: Colors.white.withValues(alpha: 0.04),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(ctrlR),
-                                  ),
-                                  title: Text(
-                                    slot.name,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    '${slot.tracks.length} tracks · Track ${slot.currentIndex + 1}${curTrack.isNotEmpty ? ' ($curTrack)' : ''}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        fontSize: 11, color: Colors.white54),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        icon: Icon(Icons.play_arrow_rounded,
-                                            color: accent),
-                                        tooltip: 'Load & Resume Queue',
-                                        onPressed: () async {
-                                          Navigator.of(ctx).pop();
-                                          await notifier.playTracks(
-                                            slot.tracks,
-                                            startIndex: slot.currentIndex,
-                                            startPosition: Duration(
-                                                milliseconds: slot.positionMs),
-                                          );
-                                          _toast('Loaded queue "${slot.name}"');
-                                        },
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(Icons.delete_outline,
-                                            size: 18, color: Colors.redAccent),
-                                        onPressed: () async {
-                                          await MultiQueueStore.deleteSlot(
-                                              slot.id);
-                                          slots = await MultiQueueStore.loadAll();
-                                          await _refreshStatus();
-                                          if (ctx.mounted) setLocal(() {});
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-    nameCtrl.dispose();
-  }
-
-  // ---------------------------------------------------------------------------
-  // SMART PLAYLISTS + CUSTOM RULE BUILDER
-  // ---------------------------------------------------------------------------
   Future<void> _openSmartPlaylistsDialog(
     Color accent,
     bool isMono,
@@ -593,412 +229,111 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
   ) async {
     final notifier = ref.read(yoinPlayerProvider.notifier);
     final library = notifier.localLibrary;
-    var all = await SmartPlaylistEngine.loadAll();
+    final all = await SmartPlaylistEngine.loadAll();
     if (!mounted) return;
 
     await showDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => Dialog(
-          backgroundColor: const Color(0xFF10131A),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ctrlR),
-            side: BorderSide(color: accent.withValues(alpha: 0.45)),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520, maxHeight: 560),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.auto_awesome_rounded, color: accent, size: 18),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'SMART PLAYLISTS',
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 13,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: () async {
-                          final created = await _openRuleBuilderDialog(
-                            accent,
-                            ctrlR,
-                          );
-                          if (created != null) {
-                            all = await SmartPlaylistEngine.loadAll();
-                            if (ctx.mounted) setLocal(() {});
-                          }
-                        },
-                        icon: Icon(Icons.add_rounded, size: 16, color: accent),
-                        label: Text(
-                          'New Rule',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w800, color: accent),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded,
-                            size: 18, color: Colors.white60),
-                        onPressed: () => Navigator.of(ctx).pop(),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    'Evaluated dynamically against ${library.length} indexed local tracks',
-                    style: const TextStyle(fontSize: 11, color: Colors.white54),
-                  ),
-                  const SizedBox(height: 10),
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: all.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (_, i) {
-                        final sp = all[i];
-                        return ListTile(
-                          dense: true,
-                          tileColor: Colors.white.withValues(alpha: 0.04),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(ctrlR),
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.10),
-                            ),
-                          ),
-                          title: Text(
-                            sp.name,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                          subtitle: Text(
-                            sp.subtitle,
-                            style: const TextStyle(
-                                fontSize: 11, color: Colors.white54),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (!sp.isBuiltIn)
-                                IconButton(
-                                  icon: const Icon(Icons.delete_outline,
-                                      size: 18, color: Colors.redAccent),
-                                  onPressed: () async {
-                                    await SmartPlaylistEngine.deleteCustom(sp.id);
-                                    all = await SmartPlaylistEngine.loadAll();
-                                    if (ctx.mounted) setLocal(() {});
-                                  },
-                                ),
-                              IconButton(
-                                icon:
-                                    Icon(Icons.play_arrow_rounded, color: accent),
-                                tooltip: 'Play Smart Playlist',
-                                onPressed: () async {
-                                  final matched =
-                                      await SmartPlaylistEngine.evaluate(
-                                    playlist: sp,
-                                    library: library,
-                                  );
-                                  if (!ctx.mounted) return;
-                                  Navigator.of(ctx).pop();
-                                  if (matched.isEmpty) {
-                                    _toast('No tracks match "${sp.name}" yet.');
-                                  } else {
-                                    await notifier.playTracks(matched,
-                                        startIndex: 0);
-                                    _toast(
-                                        'Playing "${sp.name}" (${matched.length} tracks)');
-                                  }
-                                },
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+      builder: (ctx) => Dialog(
+        backgroundColor: const Color(0xFF10131A),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(ctrlR),
+          side: BorderSide(color: accent.withValues(alpha: 0.45)),
         ),
-      ),
-    );
-  }
-
-  Future<SmartPlaylist?> _openRuleBuilderDialog(
-    Color accent,
-    double ctrlR,
-  ) async {
-    final nameCtrl = TextEditingController();
-    final artistCtrl = TextEditingController();
-    final albumCtrl = TextEditingController();
-    final folderCtrl = TextEditingController();
-    final extCtrl = TextEditingController();
-    final minPlaysCtrl = TextEditingController();
-    var onlyLossless = false;
-    var onlyFavorites = false;
-    var onlySyncedLyrics = false;
-    var onlyCueTracks = false;
-    var sort = SmartPlaylistSort.mostPlayed;
-
-    SmartPlaylist? created;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => Dialog(
-          backgroundColor: const Color(0xFF10131A),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(ctrlR),
-            side: BorderSide(color: accent.withValues(alpha: 0.5)),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'CREATE CUSTOM SMART PLAYLIST',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.white,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500, maxHeight: 540),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.auto_awesome_rounded, color: accent, size: 18),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'SMART PLAYLISTS',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: nameCtrl,
-                    style: const TextStyle(color: Colors.white, fontSize: 12.5),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      labelText: 'Playlist Name (e.g. FLAC Favorites)',
-                      border: OutlineInputBorder(),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded,
+                          size: 18, color: Colors.white60),
+                      onPressed: () => Navigator.of(ctx).pop(),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      FilterChip(
-                        label: const Text('Lossless Only'),
-                        selected: onlyLossless,
-                        onSelected: (v) => setLocal(() => onlyLossless = v),
-                      ),
-                      FilterChip(
-                        label: const Text('Favorites Only'),
-                        selected: onlyFavorites,
-                        onSelected: (v) => setLocal(() => onlyFavorites = v),
-                      ),
-                      FilterChip(
-                        label: const Text('Has .LRC Lyrics'),
-                        selected: onlySyncedLyrics,
-                        onSelected: (v) => setLocal(() => onlySyncedLyrics = v),
-                      ),
-                      FilterChip(
-                        label: const Text('CUE Tracks'),
-                        selected: onlyCueTracks,
-                        onSelected: (v) => setLocal(() => onlyCueTracks = v),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: artistCtrl,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            labelText: 'Artist contains',
-                            border: OutlineInputBorder(),
+                  ],
+                ),
+                Text(
+                  'Evaluated dynamically against ${library.length} indexed local tracks',
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: all.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      final sp = all[i];
+                      return ListTile(
+                        dense: true,
+                        tileColor: Colors.white.withValues(alpha: 0.04),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(ctrlR),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.10),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: folderCtrl,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            labelText: 'Folder contains',
-                            border: OutlineInputBorder(),
+                        title: Text(
+                          sp.name,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: albumCtrl,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            labelText: 'Album contains',
-                            border: OutlineInputBorder(),
-                          ),
+                        subtitle: Text(
+                          sp.subtitle,
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white54),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: extCtrl,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            labelText: 'Format (FLAC/MP3)',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: minPlaysCtrl,
-                          keyboardType: TextInputType.number,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            labelText: 'Min Plays',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<SmartPlaylistSort>(
-                          initialValue: sort,
-                          dropdownColor: const Color(0xFF181C26),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            labelText: 'Sort By',
-                            border: OutlineInputBorder(),
-                          ),
-                          items: const [
-                            DropdownMenuItem(
-                              value: SmartPlaylistSort.mostPlayed,
-                              child: Text('Most Played',
-                                  style: TextStyle(fontSize: 12)),
-                            ),
-                            DropdownMenuItem(
-                              value: SmartPlaylistSort.recentlyAdded,
-                              child: Text('Recently Added',
-                                  style: TextStyle(fontSize: 12)),
-                            ),
-                            DropdownMenuItem(
-                              value: SmartPlaylistSort.highestBitrateFormat,
-                              child: Text('Highest Format',
-                                  style: TextStyle(fontSize: 12)),
-                            ),
-                            DropdownMenuItem(
-                              value: SmartPlaylistSort.titleAsc,
-                              child: Text('Title A-Z',
-                                  style: TextStyle(fontSize: 12)),
-                            ),
-                          ],
-                          onChanged: (v) {
-                            if (v != null) setLocal(() => sort = v);
+                        trailing: IconButton(
+                          icon: Icon(Icons.play_arrow_rounded, color: accent),
+                          tooltip: 'Play Smart Playlist',
+                          onPressed: () async {
+                            final matched = await SmartPlaylistEngine.evaluate(
+                              playlist: sp,
+                              library: library,
+                            );
+                            if (!ctx.mounted) return;
+                            Navigator.of(ctx).pop();
+                            if (matched.isEmpty) {
+                              _toast('No tracks match "${sp.name}" yet.');
+                            } else {
+                              await notifier.playTracks(matched, startIndex: 0);
+                              _toast(
+                                  'Playing "${sp.name}" (${matched.length} tracks)');
+                            }
                           },
                         ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
-                  const SizedBox(height: 14),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        child: const Text('Cancel'),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        onPressed: () async {
-                          final n = nameCtrl.text.trim();
-                          if (n.isEmpty) {
-                            _toast('Enter a name for the smart playlist.');
-                            return;
-                          }
-                          final sp = SmartPlaylist(
-                            id: 'sp_${DateTime.now().millisecondsSinceEpoch}',
-                            name: n,
-                            subtitle: 'Custom rule · ${sort.name}',
-                            rule: SmartPlaylistRule(
-                              onlyLossless: onlyLossless,
-                              onlyFavorites: onlyFavorites,
-                              onlySyncedLyrics: onlySyncedLyrics,
-                              onlyCueTracks: onlyCueTracks,
-                              artistContains: artistCtrl.text.trim().isEmpty
-                                  ? null
-                                  : artistCtrl.text.trim(),
-                              albumContains: albumCtrl.text.trim().isEmpty
-                                  ? null
-                                  : albumCtrl.text.trim(),
-                              folderContains: folderCtrl.text.trim().isEmpty
-                                  ? null
-                                  : folderCtrl.text.trim(),
-                              extensionEquals: extCtrl.text.trim().isEmpty
-                                  ? null
-                                  : extCtrl.text.trim(),
-                              minPlays: int.tryParse(minPlaysCtrl.text.trim()),
-                              sort: sort,
-                            ),
-                          );
-                          await SmartPlaylistEngine.saveCustom(sp);
-                          created = sp;
-                          if (ctx.mounted) Navigator.of(ctx).pop();
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: accent,
-                          foregroundColor: Colors.black,
-                        ),
-                        child: const Text('Save Rule',
-                            style: TextStyle(fontWeight: FontWeight.w900)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
-    nameCtrl.dispose();
-    artistCtrl.dispose();
-    albumCtrl.dispose();
-    folderCtrl.dispose();
-    extCtrl.dispose();
-    minPlaysCtrl.dispose();
-    return created;
   }
 
-  // ---------------------------------------------------------------------------
-  // LIBRARY HYGIENE: REPLAYGAIN SCANNER + DUPLICATES + M3U8 + ON-DISK TAGGER
-  // ---------------------------------------------------------------------------
   Future<void> _openLibraryMaintenanceDialog(
     Color accent,
     bool isMono,
@@ -1008,8 +343,6 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
     final library = notifier.localLibrary;
     List<DuplicateGroup>? dupGroups;
     bool scanning = false;
-    bool rgBusy = false;
-    String? rgStatus;
 
     final artistCtrl = TextEditingController();
     final albumCtrl = TextEditingController();
@@ -1026,7 +359,7 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
             side: BorderSide(color: accent.withValues(alpha: 0.45)),
           ),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 540, maxHeight: 650),
+            constraints: const BoxConstraints(maxWidth: 540, maxHeight: 620),
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: Column(
@@ -1039,10 +372,10 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                           color: accent, size: 18),
                       const SizedBox(width: 8),
                       const Text(
-                        'LIBRARY HYGIENE & DISK TAGGER',
+                        'LIBRARY HYGIENE TOOLKIT',
                         style: TextStyle(
                           fontFamily: 'monospace',
-                          fontSize: 12.5,
+                          fontSize: 13,
                           fontWeight: FontWeight.w900,
                           color: Colors.white,
                         ),
@@ -1057,80 +390,8 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                   ),
                   const SizedBox(height: 10),
 
-                  // 1. ReplayGain 2.0 Loudness Scanner & Disk Tag Writer
-                  const Text(
-                    'REPLAYGAIN 2.0 SCANNER (-18 LUFS · WRITES FLAC/MP3)',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white54,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
+                  // Duplicate Scanner
                   ElevatedButton.icon(
-                    onPressed: rgBusy
-                        ? null
-                        : () async {
-                            final curQueue = ref.read(yoinPlayerProvider).queue;
-                            final targets = curQueue
-                                .where((t) => !t.isStream && !t.isVideo)
-                                .toList();
-                            if (targets.isEmpty) {
-                              _toast('Play an album or folder first to scan its loudness.');
-                              return;
-                            }
-                            setLocal(() {
-                              rgBusy = true;
-                              rgStatus = 'Scanning ${targets.length} tracks...';
-                            });
-                            final sum = await ReplayGainScanner.scanAlbumFolder(
-                              targets,
-                              writeToFile: true,
-                              onProgress: (done, total, title) {
-                                if (ctx.mounted) {
-                                  setLocal(() =>
-                                      rgStatus = '[$done/$total] $title');
-                                }
-                              },
-                            );
-                            if (ctx.mounted) {
-                              setLocal(() {
-                                rgBusy = false;
-                                rgStatus = sum.scannedCount == 0
-                                    ? 'Install FFmpeg in PATH for MP3/FLAC loudness scanning (WAV works built-in).'
-                                    : 'Done: ${sum.scannedCount} scanned · ${sum.writtenToDiskCount} written to disk · Album Gain ${sum.albumGainDb?.toStringAsFixed(2) ?? '0.00'} dB';
-                              });
-                            }
-                          },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: accent,
-                      foregroundColor: Colors.black,
-                    ),
-                    icon: const Icon(Icons.graphic_eq_rounded, size: 17),
-                    label: Text(
-                      rgBusy
-                          ? 'Scanning Loudness...'
-                          : 'Scan Active Album/Queue & Write ReplayGain Tags',
-                      style: const TextStyle(fontWeight: FontWeight.w900),
-                    ),
-                  ),
-                  if (rgStatus != null) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      rgStatus!,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 10.5,
-                        color: accent,
-                      ),
-                    ),
-                  ],
-
-                  const Divider(height: 20, color: Colors.white12),
-
-                  // 2. Duplicate Scanner
-                  OutlinedButton.icon(
                     onPressed: scanning
                         ? null
                         : () async {
@@ -1144,12 +405,16 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                               });
                             }
                           },
-                    icon: Icon(Icons.find_replace_rounded,
-                        size: 17, color: accent),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.black,
+                    ),
+                    icon: const Icon(Icons.find_replace_rounded, size: 17),
                     label: Text(
                       scanning
                           ? 'Scanning ${library.length} tracks...'
                           : 'Scan Library for Exact & Fuzzy Duplicates',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
                     ),
                   ),
                   if (dupGroups != null) ...[
@@ -1177,9 +442,19 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                       ),
                   ],
 
-                  const Divider(height: 20, color: Colors.white12),
+                  const Divider(height: 22, color: Colors.white12),
 
-                  // 3. M3U8 Export / Import
+                  // M3U8 Export / Import
+                  const Text(
+                    'M3U8 PLAYLIST BRIDGE',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white54,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
@@ -1236,14 +511,14 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                     ],
                   ),
 
-                  const Divider(height: 20, color: Colors.white12),
+                  const Divider(height: 22, color: Colors.white12),
 
-                  // 4. Batch On-Disk Tag Editor (writes FLAC Vorbis & MP3 ID3v2 + DB)
+                  // Batch Tag Editor
                   const Text(
-                    'BATCH TAG EDITOR (WRITES FLAC & MP3 TAGS ON DISK)',
+                    'BATCH TAG EDITOR (BY FOLDER FILTER)',
                     style: TextStyle(
                       fontFamily: 'monospace',
-                      fontSize: 10,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w800,
                       color: Colors.white54,
                     ),
@@ -1320,13 +595,13 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
                         album: albumCtrl.text,
                         genre: genreCtrl.text,
                       );
-                      _toast('Wrote tags to $count tracks (DB + FLAC/MP3 disk)!');
+                      _toast('Updated tags for $count tracks!');
                     },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.white12,
                       foregroundColor: Colors.white,
                     ),
-                    child: const Text('Write Batch Tags to Disk & DB'),
+                    child: const Text('Apply Batch Tags'),
                   ),
                 ],
               ),
@@ -1341,211 +616,6 @@ class _YoinProStudioSectionState extends ConsumerState<YoinProStudioSection> {
     folderFilterCtrl.dispose();
   }
 
-  // ---------------------------------------------------------------------------
-  // FULL DLNA / UPNP AUDIO CAST CONTROLLER DIALOG
-  // ---------------------------------------------------------------------------
-  Future<void> _openDlnaCastDialog(
-    Color accent,
-    bool isMono,
-    double ctrlR,
-  ) async {
-    var scanning = true;
-    List<DlnaCastDevice> devices = const [];
-    String? statusMsg = 'Discovering DLNA / UPnP audio renderers on LAN...';
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          if (scanning && devices.isEmpty && statusMsg!.startsWith('Discovering')) {
-            unawaited(DlnaCastEngine.instance.discoverRenderers().then((found) {
-              if (!ctx.mounted) return;
-              setLocal(() {
-                scanning = false;
-                devices = found;
-                statusMsg = found.isEmpty
-                    ? 'No UPnP AVTransport renderers found on your Wi-Fi.'
-                    : 'Tap any renderer to cast your current track:';
-              });
-            }));
-          }
-
-          final activeDev = DlnaCastEngine.instance.activeDevice;
-          final curTrack = ref.read(yoinPlayerProvider).currentTrack;
-
-          return Dialog(
-            backgroundColor: const Color(0xFF10131A),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(ctrlR),
-              side: BorderSide(color: accent.withValues(alpha: 0.45)),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480, maxHeight: 480),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.cast_connected_rounded,
-                            color: accent, size: 18),
-                        const SizedBox(width: 8),
-                        const Text(
-                          'DLNA / UPNP AUDIO CAST',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
-                          ),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          icon: Icon(Icons.refresh_rounded,
-                              size: 18, color: accent),
-                          onPressed: () {
-                            setLocal(() {
-                              scanning = true;
-                              devices = const [];
-                              statusMsg =
-                                  'Discovering DLNA / UPnP audio renderers on LAN...';
-                            });
-                          },
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded,
-                              size: 18, color: Colors.white60),
-                          onPressed: () => Navigator.of(ctx).pop(),
-                        ),
-                      ],
-                    ),
-                    if (activeDev != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(ctrlR),
-                          border: Border.all(color: accent),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'CASTING TO: ${activeDev.friendlyName}',
-                              style: TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 11,
-                                fontWeight: FontWeight.w900,
-                                color: accent,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Row(
-                              children: [
-                                OutlinedButton(
-                                  onPressed: () =>
-                                      DlnaCastEngine.instance.pause(),
-                                  child: const Text('Pause'),
-                                ),
-                                const SizedBox(width: 6),
-                                OutlinedButton(
-                                  onPressed: () =>
-                                      DlnaCastEngine.instance.resume(),
-                                  child: const Text('Resume'),
-                                ),
-                                const SizedBox(width: 6),
-                                TextButton(
-                                  onPressed: () async {
-                                    await DlnaCastEngine.instance.stopCasting();
-                                    if (ctx.mounted) setLocal(() {});
-                                    if (mounted) setState(() {});
-                                  },
-                                  child: const Text('Stop Cast',
-                                      style: TextStyle(color: Colors.redAccent)),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-                    Text(
-                      statusMsg ?? '',
-                      style:
-                          const TextStyle(fontSize: 11.5, color: Colors.white60),
-                    ),
-                    const SizedBox(height: 8),
-                    Flexible(
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: devices.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 6),
-                        itemBuilder: (_, i) {
-                          final dev = devices[i];
-                          return ListTile(
-                            dense: true,
-                            tileColor: Colors.white.withValues(alpha: 0.04),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(ctrlR),
-                            ),
-                            leading: Icon(Icons.speaker_group_rounded,
-                                color: accent),
-                            title: Text(
-                              dev.friendlyName,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
-                              ),
-                            ),
-                            subtitle: Text(
-                              '${dev.manufacturer.isNotEmpty ? '${dev.manufacturer} · ' : ''}${dev.ip}',
-                              style: const TextStyle(
-                                  fontSize: 11, color: Colors.white54),
-                            ),
-                            trailing: Icon(Icons.cast_rounded, color: accent),
-                            onTap: () async {
-                              if (curTrack == null || curTrack.isStream) {
-                                _toast(
-                                    'Play a local audio track first to cast via DLNA.');
-                                return;
-                              }
-                              try {
-                                await ref
-                                    .read(yoinPlayerProvider.notifier)
-                                    .pause(userInitiated: false);
-                                await DlnaCastEngine.instance.castTrack(
-                                  device: dev,
-                                  track: curTrack,
-                                );
-                                if (ctx.mounted) setLocal(() {});
-                                if (mounted) setState(() {});
-                                _toast(
-                                    'Casting "${curTrack.title}" to ${dev.friendlyName}!');
-                              } catch (e) {
-                                _toast('Cast failed: $e');
-                              }
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // SCROBBLER, LAN SYNC & DIAGNOSTICS DIALOGS
-  // ---------------------------------------------------------------------------
   Future<void> _openScrobblerDialog(
     Color accent,
     bool isMono,

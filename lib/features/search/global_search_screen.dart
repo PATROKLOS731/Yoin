@@ -186,7 +186,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
 
   Future<void> _runYouTubeSearch(String raw) async {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty || _filter != '__offline_only__') return;
 
     if (trimmed.contains('spotify.com/')) {
       Navigator.pop(context);
@@ -233,7 +233,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
     final tokens = normQ.isEmpty ? const <String>[] : normQ.split(' ');
     final showOffline = _filter == 'all' || _filter == 'offline';
     final showFolders = _filter == 'all' || _filter == 'folders';
-    final showYouTube = _filter == 'all' || _filter == 'youtube';
+    final showYouTube = _filter == '__offline_only__';
 
     final matchedFolders = <_IndexedFolder>[];
     if (showFolders) {
@@ -312,7 +312,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                           _runYouTubeSearch(v);
                         },
                         decoration: InputDecoration(
-                          hintText: 'Search YT Music, local songs, or URL...',
+                          hintText: 'Search offline songs, artists, or folders...',
                           hintStyle: TextStyle(
                             fontFamily: isMonoFont ? 'monospace' : null,
                             color: Colors.white.withValues(alpha: 0.45),
@@ -350,8 +350,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                 children: [
                   for (final entry in const [
                     ('all', 'All'),
-                    ('youtube', 'YT Music'),
-                    ('offline', 'Offline'),
+                                        ('offline', 'Songs'),
                     ('folders', 'Folders'),
                   ])
                     Padding(

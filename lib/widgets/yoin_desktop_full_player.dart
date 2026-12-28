@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
@@ -5,14 +6,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import '../core/theme/yoin_theme.dart';
 import '../core/theme/yoin_visual_settings.dart';
+import '../engine/audio_telemetry.dart';
 import '../engine/folder_scanner.dart';
 import '../engine/yoin_audio_fft.dart';
 import 'track_thumbnail.dart';
 import 'yoin_tactile_chrome.dart';
 import 'yoin_window_titlebar.dart';
 import 'yoin_theme_fx_overlay.dart';
+import 'yoin_hardware_decks.dart';
+import 'yoin_signal_chain_hud.dart';
 
 class YoinDesktopFullPlayer extends StatefulWidget {
+  static bool Function()? escapeIntercept;
+  static VoidCallback? cycleDeckShortcut;
+  static VoidCallback? toggleImmersiveLyricsShortcut;
   const YoinDesktopFullPlayer({
     super.key,
     required this.track,
@@ -48,6 +55,9 @@ class YoinDesktopFullPlayer extends StatefulWidget {
     required this.onOpenTools,
     required this.lyricsWidget,
     this.immersiveLyricsBuilder,
+    this.audioTelemetry,
+    this.onCycleReplayGain,
+    this.onScanReplayGain,
   });
 
   final YoinTrack track;
@@ -83,6 +93,9 @@ class YoinDesktopFullPlayer extends StatefulWidget {
   final VoidCallback onOpenTools;
   final Widget lyricsWidget;
   final Widget Function(VoidCallback onExit)? immersiveLyricsBuilder;
+  final AudioTelemetry? audioTelemetry;
+  final VoidCallback? onCycleReplayGain;
+  final Future<void> Function()? onScanReplayGain;
 
   @override
   State<YoinDesktopFullPlayer> createState() => _YoinDesktopFullPlayerState();
@@ -97,15 +110,67 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
   bool _hoverArt = false;
   bool _showQueue = false;
   bool _immersiveLyrics = false;
+  bool _hideRightPanel = false;
+  bool _scanningRg = false;
+  static const _kDeckPref = 'yoin_deck_mode_v1';
+  YoinDeckMode _deckMode = YoinDeckMode.cover;
+
+  Future<void> _loadDeckMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_kDeckPref);
+      if (saved != null && mounted) {
+        final parsed = YoinDeckMode.values.where((m) => m.name == saved);
+        if (parsed.isNotEmpty) {
+          setState(() => _deckMode = parsed.first);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _cycleDeckMode() async {
+    const modes = YoinDeckMode.values;
+    final next = modes[(modes.indexOf(_deckMode) + 1) % modes.length];
+    setState(() => _deckMode = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kDeckPref, next.name);
+    } catch (_) {}
+  }
+
+  bool _handleEscape() {
+    if (!mounted) return false;
+    if (_immersiveLyrics) {
+      setState(() => _immersiveLyrics = false);
+      return true;
+    }
+    return false;
+  }
+
 
   @override
   void initState() {
+    YoinDesktopFullPlayer.escapeIntercept = () {
+      if (mounted && _immersiveLyrics) {
+        setState(() => _immersiveLyrics = false);
+        return true;
+      }
+      return false;
+    };
+    YoinDesktopFullPlayer.cycleDeckShortcut = _cycleDeckMode;
+    YoinDesktopFullPlayer.toggleImmersiveLyricsShortcut = () {
+      if (mounted && widget.immersiveLyricsBuilder != null) {
+        setState(() => _immersiveLyrics = !_immersiveLyrics);
+      }
+    };
     super.initState();
     _fastAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat();
     YoinAudioFft.instance.attach(isPlaying: widget.isPlaying);
+    YoinDesktopFullPlayer.escapeIntercept = _handleEscape;
+    _loadDeckMode();
     _slowAnim = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 16),
@@ -122,6 +187,12 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
 
   @override
   void dispose() {
+    YoinDesktopFullPlayer.escapeIntercept = null;
+    YoinDesktopFullPlayer.cycleDeckShortcut = null;
+    YoinDesktopFullPlayer.toggleImmersiveLyricsShortcut = null;
+    if (YoinDesktopFullPlayer.escapeIntercept == _handleEscape) {
+      YoinDesktopFullPlayer.escapeIntercept = null;
+    }
     YoinAudioFft.instance.detach();
     _fastAnim.dispose();
     _slowAnim.dispose();
@@ -148,6 +219,27 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
   }
 
   Widget _buildArtCore(double artSize, double radius, YoinHardwareSpec spec) {
+    if (_deckMode != YoinDeckMode.cover) {
+      return AnimatedSwitcher(
+        duration: const Duration(milliseconds: 300),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: YoinHardwareDeckStage(
+          key: ValueKey(_deckMode),
+          mode: _deckMode,
+          size: artSize,
+          artBytes: widget.artBytes,
+          title: widget.title,
+          subtitle: widget.subtitle,
+          isPlaying: widget.isPlaying,
+          accent: spec.accent,
+          secondaryAccent: spec.secondary,
+          positionListenable: widget.positionListenable,
+          durationListenable: widget.durationListenable,
+          onCycleMode: _cycleDeckMode,
+        ),
+      );
+    }
     final skin = spec.skin;
     return MouseRegion(
       onEnter: (_) => setState(() => _hoverArt = true),
@@ -306,7 +398,7 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
                   ),
                 ),
                 _buildArtCore(artSize, 999.0, spec),
-                Positioned(
+                if (_deckMode == YoinDeckMode.cover) Positioned(
                   right: 6,
                   top: 6,
                   child: IgnorePointer(
@@ -830,6 +922,53 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
                       ],
                     ),
                     const Expanded(child: YoinWindowDragArea(height: 36)),
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: _cycleDeckMode,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _deckMode != YoinDeckMode.cover
+                                ? (isMono ? Colors.white : spec.accent.withValues(alpha: 0.22))
+                                : (isMono ? Colors.black : Colors.white.withValues(alpha: 0.08)),
+                            borderRadius: BorderRadius.circular(spec.controlRadius),
+                            border: Border.all(
+                              color: _deckMode != YoinDeckMode.cover
+                                  ? spec.accent
+                                  : spec.accent.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _deckMode.icon,
+                                size: 13.5,
+                                color: _deckMode != YoinDeckMode.cover && isMono
+                                    ? Colors.black
+                                    : spec.accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'DECK: ${_deckMode.shortLabel}',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.0,
+                                  color: _deckMode != YoinDeckMode.cover && isMono
+                                      ? Colors.black
+                                      : spec.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     if (widget.immersiveLyricsBuilder != null) ...[
                       MouseRegion(
                         cursor: SystemMouseCursors.click,
@@ -873,6 +1012,60 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
                       ),
                       const SizedBox(width: 10),
                     ],
+                    // 1-Click Right Panel Fade / Art-Only Showcase Toggle
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => setState(() => _hideRightPanel = !_hideRightPanel),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _hideRightPanel
+                                ? (isMono
+                                    ? Colors.white
+                                    : spec.accent.withValues(alpha: 0.22))
+                                : (isMono
+                                    ? Colors.black
+                                    : Colors.white.withValues(alpha: 0.08)),
+                            borderRadius: BorderRadius.circular(spec.controlRadius),
+                            border: Border.all(
+                              color: spec.accent.withValues(
+                                alpha: _hideRightPanel ? 0.90 : 0.58,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _hideRightPanel
+                                    ? Icons.view_sidebar_rounded
+                                    : Icons.center_focus_strong_rounded,
+                                size: 13.5,
+                                color: _hideRightPanel && isMono
+                                    ? Colors.black
+                                    : spec.accent,
+                              ),
+                              const SizedBox(width: 7),
+                              Text(
+                                _hideRightPanel ? 'SHOW PANEL' : 'ART ONLY',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.1,
+                                  color: _hideRightPanel && isMono
+                                      ? Colors.black
+                                      : spec.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     // 1-Click Live Theme Switcher directly inside Full Player
                     MouseRegion(
                       cursor: SystemMouseCursors.click,
@@ -942,125 +1135,192 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
                   color: Colors.white.withValues(alpha: 0.35),
                 ),
 
-              // CENTER SPLIT-SCREEN STUDIO STAGE
+              // CENTER SPLIT-SCREEN STUDIO STAGE (Smooth Fade-to-Art-Only Support)
               Expanded(
                 child: LayoutBuilder(
                   builder: (_, constraints) {
-                    final artSize = (constraints.maxHeight * 0.54).clamp(150.0, 290.0);
-                    return Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1320),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 8, 24, 14),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              // LEFT: Theme-Specific Physical Instrument
-                              Expanded(
-                                flex: 5,
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: _buildLeftInstrument(spec, artSize),
-                                ),
-                              ),
-                              const SizedBox(width: 36),
-                              // RIGHT: Frosted Glass LYRICS | UP NEXT Drawer
-                              Expanded(
-                                flex: 6,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(spec.radius),
-                                  child: BackdropFilter(
-                                    filter: ImageFilter.blur(
-                                      sigmaX: isMono ? 0 : 34,
-                                      sigmaY: isMono ? 0 : 34,
-                                    ),
-                                    child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 300),
-                                      decoration: BoxDecoration(
-                                        gradient: LinearGradient(
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                          colors: [
-                                            spec.surfaceTop.withValues(alpha: isMono ? 1.0 : 0.62),
-                                            spec.surfaceBottom.withValues(alpha: isMono ? 1.0 : 0.78),
-                                          ],
-                                        ),
-                                        borderRadius: BorderRadius.circular(spec.radius),
-                                        border: Border.all(
-                                          color: spec.borderColor,
-                                          width: spec.borderWidth,
-                                        ),
-                                      ),
-                                      padding: const EdgeInsets.fromLTRB(22, 14, 22, 14),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              _StageTabPill(
-                                                label: 'LYRICS',
-                                                icon: Icons.lyrics_rounded,
-                                                active: !_showQueue,
-                                                spec: spec,
-                                                onTap: () => _switchRightTab(false),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              _StageTabPill(
-                                                label: 'UP NEXT (${widget.queue.length})',
-                                                icon: Icons.queue_music_rounded,
-                                                active: _showQueue,
-                                                spec: spec,
-                                                onTap: () => _switchRightTab(true),
-                                              ),
-                                              const Spacer(),
-                                              ListenableBuilder(
-                                                listenable: YoinAudioFft.instance,
-                                                builder: (_, _) => YoinOledBadge(
-                                                  label: YoinAudioFft.instance.isLive ? 'WASAPI • FFT' : 'DSP • SYNC',
-                                                  accent: spec.accent,
-                                                  active: YoinAudioFft.instance.isLive,
-                                                  radius: isMono ? 0 : 4,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 6),
-                                              YoinOledBadge(
-                                                label: isLossless ? '$ext • LOSSLESS' : ext,
-                                                accent: spec.accent,
-                                                active: widget.isPlaying,
-                                                radius: isMono ? 0 : 4,
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 10),
-                                          Divider(
-                                            height: 1,
-                                            color: spec.borderColor.withValues(alpha: 0.45),
-                                          ),
-                                          const SizedBox(height: 8),
-                                          Expanded(
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(milliseconds: 220),
-                                              child: _showQueue
-                                                  ? KeyedSubtree(
-                                                      key: const ValueKey('queue'),
-                                                      child: _buildQueueDrawer(spec),
-                                                    )
-                                                  : KeyedSubtree(
-                                                      key: const ValueKey('lyrics'),
-                                                      child: widget.lyricsWidget,
-                                                    ),
-                                            ),
-                                          ),
-                                        ],
+                    final maxStageW = math.min(constraints.maxWidth, 1320.0);
+                    final innerW = (maxStageW - 48.0).clamp(320.0, 1272.0);
+                    final fullRightW = (innerW - 36.0) * (6.0 / 11.0);
+
+                    return TweenAnimationBuilder<double>(
+                      tween: Tween<double>(end: _hideRightPanel ? 0.0 : 1.0),
+                      duration: const Duration(milliseconds: 340),
+                      curve: Curves.easeInOutCubic,
+                      builder: (_, panelT, _) {
+                        final artSize = (constraints.maxHeight *
+                                (0.54 + (1.0 - panelT) * 0.12))
+                            .clamp(150.0, 355.0);
+                        final rightW = fullRightW * panelT;
+                        final gapW = 36.0 * panelT;
+
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1320),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(24, 8, 24, 14),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  // LEFT: Theme-Specific Physical Instrument (glides to center when right panel fades)
+                                  Expanded(
+                                    child: Center(
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: _buildLeftInstrument(spec, artSize),
                                       ),
                                     ),
                                   ),
-                                ),
+                                  if (gapW > 0.5) SizedBox(width: gapW),
+                                  // RIGHT: Frosted Glass LYRICS | UP NEXT Drawer (fades out smoothly)
+                                  if (panelT > 0.01)
+                                    SizedBox(
+                                      width: rightW,
+                                      height: constraints.maxHeight - 22,
+                                      child: ClipRect(
+                                        child: IgnorePointer(
+                                          ignoring: _hideRightPanel,
+                                          child: Opacity(
+                                            opacity: panelT.clamp(0.0, 1.0),
+                                            child: OverflowBox(
+                                              alignment: Alignment.centerLeft,
+                                              minWidth: fullRightW,
+                                              maxWidth: fullRightW,
+                                              child: ClipRRect(
+                                                borderRadius: BorderRadius.circular(spec.radius),
+                                                child: BackdropFilter(
+                                                  filter: ImageFilter.blur(
+                                                    sigmaX: isMono ? 0 : 34,
+                                                    sigmaY: isMono ? 0 : 34,
+                                                  ),
+                                                  child: AnimatedContainer(
+                                                    duration: const Duration(milliseconds: 300),
+                                                    decoration: BoxDecoration(
+                                                      gradient: LinearGradient(
+                                                        begin: Alignment.topLeft,
+                                                        end: Alignment.bottomRight,
+                                                        colors: [
+                                                          spec.surfaceTop.withValues(alpha: isMono ? 1.0 : 0.62),
+                                                          spec.surfaceBottom.withValues(alpha: isMono ? 1.0 : 0.78),
+                                                        ],
+                                                      ),
+                                                      borderRadius: BorderRadius.circular(spec.radius),
+                                                      border: Border.all(
+                                                        color: spec.borderColor,
+                                                        width: spec.borderWidth,
+                                                      ),
+                                                    ),
+                                                    padding: const EdgeInsets.fromLTRB(22, 14, 22, 14),
+                                                    child: Column(
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: [
+                                                        Row(
+                                                          children: [
+                                                            _StageTabPill(
+                                                              label: 'LYRICS',
+                                                              icon: Icons.lyrics_rounded,
+                                                              active: !_showQueue,
+                                                              spec: spec,
+                                                              onTap: () => _switchRightTab(false),
+                                                            ),
+                                                            const SizedBox(width: 8),
+                                                            _StageTabPill(
+                                                              label: 'UP NEXT (${widget.queue.length})',
+                                                              icon: Icons.queue_music_rounded,
+                                                              active: _showQueue,
+                                                              spec: spec,
+                                                              onTap: () => _switchRightTab(true),
+                                                            ),
+                                                            const Spacer(),
+                                                            ListenableBuilder(
+                                                              listenable: YoinAudioFft.instance,
+                                                              builder: (_, _) => YoinOledBadge(
+                                                                label: YoinAudioFft.instance.isLive ? 'WASAPI • FFT' : 'DSP • SYNC',
+                                                                accent: spec.accent,
+                                                                active: YoinAudioFft.instance.isLive,
+                                                                radius: isMono ? 0 : 4,
+                                                              ),
+                                                            ),
+                                                            const SizedBox(width: 6),
+                                                            YoinOledBadge(
+                                                              label: isLossless ? '$ext • LOSSLESS' : ext,
+                                                              accent: spec.accent,
+                                                              active: widget.isPlaying,
+                                                              radius: isMono ? 0 : 4,
+                                                            ),
+                                                            const SizedBox(width: 8),
+                                                            YoinMechanicalButton(
+                                                              icon: Icons.close_rounded,
+                                                              spec: spec,
+                                                              size: 26,
+                                                              iconSize: 14,
+                                                              tooltip: 'Fade Out Panel (Art Only)',
+                                                              onTap: () => setState(() => _hideRightPanel = true),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                        const SizedBox(height: 10),
+                                                        Divider(
+                                                          height: 1,
+                                                          color: spec.borderColor.withValues(alpha: 0.45),
+                                                        ),
+                                                        if (widget.audioTelemetry != null) ...[
+                                                          const SizedBox(height: 8),
+                                                          YoinSignalChainHud(
+                                                            track: widget.track,
+                                                            telemetry: widget.audioTelemetry!,
+                                                            spec: spec,
+                                                            isPlaying: widget.isPlaying,
+                                                            isScanningRg: _scanningRg,
+                                                            onCycleReplayGain: widget.onCycleReplayGain,
+                                                            onScanReplayGain: widget.onScanReplayGain == null
+                                                                ? null
+                                                                : () async {
+                                                                    if (_scanningRg) return;
+                                                                    setState(() => _scanningRg = true);
+                                                                    try {
+                                                                      await widget.onScanReplayGain!();
+                                                                    } finally {
+                                                                      if (mounted) {
+                                                                        setState(() => _scanningRg = false);
+                                                                      }
+                                                                    }
+                                                                  },
+                                                            onOpenAudioSettings: widget.onOpenTools,
+                                                          ),
+                                                        ],
+
+                                                        const SizedBox(height: 8),
+                                                        Expanded(
+                                                          child: AnimatedSwitcher(
+                                                            duration: const Duration(milliseconds: 220),
+                                                            child: _showQueue
+                                                                ? KeyedSubtree(
+                                                                    key: const ValueKey('queue'),
+                                                                    child: _buildQueueDrawer(spec),
+                                                                  )
+                                                                : KeyedSubtree(
+                                                                    key: const ValueKey('lyrics'),
+                                                                    child: widget.lyricsWidget,
+                                                                  ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     );
                   },
                 ),
@@ -1254,12 +1514,21 @@ class _YoinDesktopFullPlayerState extends State<YoinDesktopFullPlayer>
                                               const SizedBox(width: 14),
                                               YoinMechanicalButton(
                                                 icon: Icons.queue_music_rounded,
-                                                active: _showQueue,
+                                                active: !_hideRightPanel && _showQueue,
                                                 spec: spec,
                                                 size: 36,
                                                 iconSize: 18,
                                                 tooltip: 'Toggle Queue Drawer',
-                                                onTap: () => _switchRightTab(!_showQueue),
+                                                onTap: () {
+                                                  if (_hideRightPanel) {
+                                                    setState(() {
+                                                      _hideRightPanel = false;
+                                                      _showQueue = true;
+                                                    });
+                                                  } else {
+                                                    _switchRightTab(!_showQueue);
+                                                  }
+                                                },
                                               ),
                                             ],
                                           ),

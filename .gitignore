@@ -49,3 +49,7 @@ app.*.map.json
 
 # Release APKs (uploaded to GitHub Releases)
 *.apk
+/release/
+*.zip
+# Large binary (>45MB, bundled in release artifacts instead of git)
+windows/flutter/ephemeral/flutter_windows.dll.pdb

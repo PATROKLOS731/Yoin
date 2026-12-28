@@ -42,12 +42,19 @@ class _TrackInfoSheetState extends ConsumerState<TrackInfoSheet> {
     }
 
     TrackMetadata? meta = await YoinDb.getTrackMetadata(widget.track.path);
-    if (force || meta == null || !meta.hasDetails) {
+    final isStaleBad = meta != null &&
+        !MetadataEnricher.isCachedMetadataValid(widget.track, meta);
+
+    if (force || meta == null || !meta.hasDetails || isStaleBad) {
       final fetched = await MetadataEnricher.fetchAndSave(
         widget.track,
-        forceRefresh: force,
+        forceRefresh: force || isStaleBad,
       );
-      if (fetched != null) meta = fetched;
+      if (fetched != null) {
+        meta = fetched;
+      } else if (isStaleBad) {
+        meta = null;
+      }
     }
 
     if (mounted) {
@@ -65,8 +72,14 @@ class _TrackInfoSheetState extends ConsumerState<TrackInfoSheet> {
     final accent = YoinTheme.skinAccent(visual, colors);
     final bg = yoinSkinBaseBg(visual);
     final radius = visual.isMonolith ? 0.0 : (visual.isCyber ? 6.0 : 24.0);
-    final parsed = MediaNameCleaner.parse(widget.track.title);
-    final m = _meta;
+    final parsed = MediaNameCleaner.parse(
+      widget.track.title,
+      knownArtist: widget.track.artistOverride,
+    );
+    final m = (_meta != null &&
+            MetadataEnricher.isCachedMetadataValid(widget.track, _meta!))
+        ? _meta
+        : null;
 
     return Container(
       decoration: BoxDecoration(

@@ -14,6 +14,7 @@ class YoinWindowController {
   final ValueNotifier<bool> isMaximized = ValueNotifier<bool>(false);
   final ValueNotifier<bool> isMiniMode = ValueNotifier<bool>(false);
   final ValueNotifier<bool> isAlwaysOnTop = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> isFullscreen = ValueNotifier<bool>(false);
   bool _initialized = false;
 
   bool get isSupported =>
@@ -83,6 +84,37 @@ class YoinWindowController {
   }
 
   Future<void> toggleAlwaysOnTop() => setAlwaysOnTop(!isAlwaysOnTop.value);
+
+  Future<void> setFullscreen(bool enabled) async {
+    if (!isSupported) return;
+    try {
+      final active =
+          await _channel.invokeMethod<bool>('setFullscreen', enabled);
+      final next = active ?? enabled;
+      isFullscreen.value = next;
+      if (next && isMiniMode.value) {
+        isMiniMode.value = false;
+        isAlwaysOnTop.value = false;
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> toggleFullscreen() async {
+    if (!isSupported) return false;
+    try {
+      final active = await _channel.invokeMethod<bool>('toggleFullscreen');
+      final next = active ?? !isFullscreen.value;
+      isFullscreen.value = next;
+      if (next && isMiniMode.value) {
+        isMiniMode.value = false;
+        isAlwaysOnTop.value = false;
+      }
+      return next;
+    } catch (_) {
+      return isFullscreen.value;
+    }
+  }
+
 }
 
 /// Native drag-to-move & double-click-to-maximize region for frameless windows.

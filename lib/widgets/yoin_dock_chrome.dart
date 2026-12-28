@@ -1,7 +1,7 @@
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../core/theme/yoin_theme.dart';
 import '../core/theme/yoin_visual_settings.dart';
 import 'yoin_skin_studio.dart';
@@ -25,14 +25,27 @@ class YoinDockMetrics {
       navStripHeight +
       dividerHeight;
 
-  static double listBottomPadding(BuildContext context, {required bool hasTrack}) =>
+  static double listBottomPadding(
+    BuildContext context, {
+    required bool hasTrack,
+  }) =>
       MediaQuery.paddingOf(context).bottom +
       bottomMargin +
       totalHeight(hasTrack: hasTrack) +
       20.0;
 
   static double outerRadius(YoinVisualSettings visual) {
-    return switch (visual.skin) { YoinSkin.monolith => 0.0, YoinSkin.cyber => 4.0, YoinSkin.phosphor => 2.0, YoinSkin.synthwave => 10.0, YoinSkin.obsidianGold => 18.0, YoinSkin.bloodMoon => 3.0, YoinSkin.hifi => 10.0, YoinSkin.warm => 16.0, YoinSkin.editorial => 30.0 };
+    return switch (visual.skin) {
+      YoinSkin.monolith => 0.0,
+      YoinSkin.cyber => 4.0,
+      YoinSkin.phosphor => 3.0,
+      YoinSkin.synthwave => 12.0,
+      YoinSkin.obsidianGold => 20.0,
+      YoinSkin.bloodMoon => 8.0,
+      YoinSkin.hifi => 10.0,
+      YoinSkin.warm => 16.0,
+      YoinSkin.editorial => 28.0,
+    };
   }
 }
 
@@ -52,77 +65,180 @@ class YoinUnifiedDockSurface extends StatelessWidget {
   final double bottomSafeInset;
   final Widget? child;
 
+  BoxDecoration _buildSkinDecoration(BorderRadius br) {
+    switch (visual.skin) {
+      case YoinSkin.obsidianGold:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xF214110A), Color(0xF8080705)],
+          ),
+          border: Border.all(
+            color: const Color(0xFFD4AF37).withValues(alpha: 0.62),
+            width: 1.15,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFD4AF37).withValues(alpha: 0.22),
+              blurRadius: 24,
+              offset: const Offset(0, 6),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.72),
+              blurRadius: 22,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        );
+      case YoinSkin.phosphor:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            colors: [Color(0xF5031207), Color(0xF8010703)],
+          ),
+          border: Border.all(
+            color: YoinTheme.phosphorGreen.withValues(alpha: 0.65),
+            width: 1.2,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: YoinTheme.phosphorGreen.withValues(alpha: 0.22),
+              blurRadius: 18,
+            ),
+          ],
+        );
+      case YoinSkin.bloodMoon:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            colors: [Color(0xF5190509), Color(0xF8090204)],
+          ),
+          border: Border.all(
+            color: const Color(0xFFE11D48).withValues(alpha: 0.65),
+            width: 1.15,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFE11D48).withValues(alpha: 0.26),
+              blurRadius: 22,
+            ),
+          ],
+        );
+      case YoinSkin.synthwave:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xF4180730), Color(0xF80B0318)],
+          ),
+          border: Border.all(
+            color: const Color(0xFFFF3CAC).withValues(alpha: 0.68),
+            width: 1.2,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFFF3CAC).withValues(alpha: 0.28),
+              blurRadius: 24,
+            ),
+          ],
+        );
+      case YoinSkin.cyber:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            colors: [Color(0xF5081124), Color(0xF804070E)],
+          ),
+          border: Border.all(
+            color: YoinTheme.cyberCyan.withValues(alpha: 0.65),
+            width: 1.2,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: YoinTheme.cyberMagenta.withValues(alpha: 0.30),
+              blurRadius: 20,
+            ),
+          ],
+        );
+      case YoinSkin.warm:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            colors: [Color(0xF52C2017), Color(0xF8160F0B)],
+          ),
+          border: Border.all(
+            color: YoinTheme.warmBrass.withValues(alpha: 0.55),
+            width: 1.1,
+          ),
+        );
+      case YoinSkin.monolith:
+        return const BoxDecoration(
+          color: Colors.black,
+          borderRadius: BorderRadius.zero,
+          border: Border(
+            top: BorderSide(color: Colors.white, width: 1.5),
+          ),
+        );
+      case YoinSkin.hifi:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xF22B303D), Color(0xF6181B24)],
+          ),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.22),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.65),
+              blurRadius: 18,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        );
+      case YoinSkin.editorial:
+        return BoxDecoration(
+          borderRadius: br,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color.lerp(const Color(0xFF1A2036), accent, 0.24)!
+                  .withValues(alpha: 0.76),
+              const Color(0xFF0A0D18).withValues(alpha: 0.84),
+            ],
+          ),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.26),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: accent.withValues(alpha: 0.26),
+              blurRadius: 28,
+              offset: const Offset(0, 6),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.52),
+              blurRadius: 20,
+              offset: const Offset(0, 12),
+            ),
+          ],
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final radius = YoinDockMetrics.outerRadius(visual);
     final br = BorderRadius.circular(radius);
     final targetH = YoinDockMetrics.totalHeight(hasTrack: hasTrack);
-
-    final BoxDecoration deco;
-    if (visual.isCyber) { deco = BoxDecoration(borderRadius: br, gradient: const LinearGradient(colors: [Color(0xF5081124), Color(0xF804070E)]), border: Border.all(color: YoinTheme.cyberCyan.withValues(alpha: 0.65), width: 1.2), boxShadow: [BoxShadow(color: YoinTheme.cyberMagenta.withValues(alpha: 0.30), blurRadius: 20)]); } else if (visual.isWarm) { deco = BoxDecoration(borderRadius: br, gradient: const LinearGradient(colors: [Color(0xF52C2017), Color(0xF8160F0B)]), border: Border.all(color: YoinTheme.warmBrass.withValues(alpha: 0.55), width: 1.1)); } else if (visual.isMonolith) {
-      // MONO: Full-width stark OLED console with razor 1.5px white top rule
-      deco = const BoxDecoration(
-        color: Colors.black,
-        borderRadius: BorderRadius.zero,
-        border: Border(
-          top: BorderSide(color: Colors.white, width: 1.5),
-        ),
-      );
-    } else if (visual.isHifi) {
-      // HI-FI: Brushed gunmetal aluminum transport deck
-      deco = BoxDecoration(
-        borderRadius: br,
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color(0xF02B303D),
-            Color(0xF51A1D26),
-          ],
-        ),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.22),
-          width: 1.0,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.65),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      );
-    } else {
-      // LUX: VisionOS liquid glass capsule tinted by active album palette
-      deco = BoxDecoration(
-        borderRadius: br,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color.lerp(const Color(0xFF1A2036), accent, 0.24)!
-                .withValues(alpha: 0.72),
-            const Color(0xFF0A0D18).withValues(alpha: 0.78),
-          ],
-        ),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.26),
-          width: 1.0,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: accent.withValues(alpha: 0.26),
-            blurRadius: 28,
-            offset: const Offset(0, 6),
-          ),
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.50),
-            blurRadius: 20,
-            offset: const Offset(0, 12),
-          ),
-        ],
-      );
-    }
+    final deco = _buildSkinDecoration(br);
 
     return RepaintBoundary(
       child: AnimatedContainer(
@@ -144,7 +260,6 @@ class YoinUnifiedDockSurface extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  // Top specular highlight rim (LUX bright glass / HI-FI brushed metal bevel)
                   if (!visual.isMonolith)
                     Positioned(
                       top: 0,
@@ -156,7 +271,10 @@ class YoinUnifiedDockSurface extends StatelessWidget {
                           gradient: LinearGradient(
                             colors: [
                               Colors.transparent,
-                              Colors.white.withValues(
+                              (visual.skin == YoinSkin.obsidianGold
+                                      ? const Color(0xFFD4AF37)
+                                      : Colors.white)
+                                  .withValues(
                                 alpha: visual.isHifi ? 0.30 : 0.45,
                               ),
                               Colors.transparent,
@@ -301,7 +419,7 @@ class YoinCompactNavStrip extends StatelessWidget {
       YoinSkin.phosphor => 2.0,
       YoinSkin.synthwave => 8.0,
       YoinSkin.obsidianGold => 12.0,
-      YoinSkin.bloodMoon => 2.0,
+      YoinSkin.bloodMoon => 5.0,
       YoinSkin.hifi => 6.0,
       YoinSkin.warm => 12.0,
       YoinSkin.editorial => 22.0,
@@ -329,7 +447,9 @@ class YoinCompactNavStrip extends StatelessWidget {
                             ? YoinTheme.warmBrass
                             : YoinTheme.warmCream.withValues(alpha: 0.55))
                         : (active
-                            ? (isHifi ? accent : Colors.white)
+                            ? (visual.skin == YoinSkin.editorial
+                                ? Colors.white
+                                : accent)
                             : Colors.white.withValues(alpha: 0.56));
 
             return Expanded(
@@ -358,12 +478,14 @@ class YoinCompactNavStrip extends StatelessWidget {
                       : BoxDecoration(
                           color: active
                               ? (isCyber
-                                  ? YoinTheme.cyberMagenta.withValues(alpha: 0.20)
+                                  ? YoinTheme.cyberMagenta
+                                      .withValues(alpha: 0.20)
                                   : isWarm
-                                      ? YoinTheme.warmBrass.withValues(alpha: 0.18)
+                                      ? YoinTheme.warmBrass
+                                          .withValues(alpha: 0.18)
                                       : isHifi
                                           ? const Color(0xFF11141B)
-                                          : accent.withValues(alpha: 0.28))
+                                          : accent.withValues(alpha: 0.22))
                               : (isHifi
                                   ? Colors.white.withValues(alpha: 0.03)
                                   : Colors.transparent),
@@ -373,24 +495,18 @@ class YoinCompactNavStrip extends StatelessWidget {
                                   color: isCyber
                                       ? YoinTheme.cyberCyan
                                       : isWarm
-                                          ? YoinTheme.warmBrass.withValues(alpha: 0.78)
-                                          : accent.withValues(
-                                              alpha: isHifi ? 0.75 : 0.55,
-                                            ),
+                                          ? YoinTheme.warmBrass
+                                              .withValues(alpha: 0.78)
+                                          : accent.withValues(alpha: 0.68),
                                   width: isCyber ? 1.2 : 1.0,
                                 )
                               : (isHifi
                                   ? Border.all(
-                                      color: Colors.white.withValues(alpha: 0.08),
+                                      color:
+                                          Colors.white.withValues(alpha: 0.08),
                                       width: 0.8,
                                     )
-                                  : isCyber
-                                      ? Border.all(
-                                          color: YoinTheme.cyberCyan
-                                              .withValues(alpha: 0.14),
-                                          width: 0.8,
-                                        )
-                                      : null),
+                                  : null),
                         ),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -416,34 +532,20 @@ class YoinCompactNavStrip extends StatelessWidget {
                       ),
                       const SizedBox(height: 1.5),
                       Text(
-                        (isMono || isHifi)
+                        (isMono || isHifi || isCyber)
                             ? item.label.toUpperCase()
                             : item.label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontFamily: (isMono || isHifi) ? 'monospace' : null,
+                          fontFamily:
+                              (isMono || isHifi || isCyber) ? 'monospace' : null,
                           fontSize: isMono ? 8.8 : 9.2,
                           letterSpacing: isMono ? 0.9 : (isHifi ? 0.4 : 0.1),
                           fontWeight: active ? FontWeight.w900 : FontWeight.w700,
                           color: fg,
                         ),
                       ),
-                      if (isHifi && active)
-                        Container(
-                          width: 16,
-                          height: 2,
-                          margin: const EdgeInsets.only(top: 2),
-                          decoration: BoxDecoration(
-                            color: accent,
-                            boxShadow: [
-                              BoxShadow(
-                                color: accent.withValues(alpha: 0.9),
-                                blurRadius: 6,
-                              ),
-                            ],
-                          ),
-                        ),
                     ],
                   ),
                 ),
