@@ -53,3 +53,5 @@ app.*.map.json
 *.zip
 # Large binary (>45MB, bundled in release artifacts instead of git)
 windows/flutter/ephemeral/flutter_windows.dll.pdb
+# Large binary (>45MB, bundled in release artifacts instead of git)
+android/.gradle/9.5.0/executionHistory/executionHistory.bin
